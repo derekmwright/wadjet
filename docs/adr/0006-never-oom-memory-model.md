@@ -1386,9 +1386,24 @@ spill manager (`exec.TestNEBuildDeclinesToTheSpillingBuild`,
 key-only builds or once rows are consumed: those refuse.
 
 A parallel key-only worker makes its table on its first batch, so workers that
-pull nothing hold nothing. Remaining bounds: each worker's table is sized for a
-whole batch of new keys, so with many CPUs the build holds megabytes for a few
-thousand distinct keys and now refuses at small budgets where it used to answer
-uncharged; the worker count follows `runtime.NumCPU()`, not
-`WADJET_SCAN_WORKERS`; a DAG worker's NE build declines only when its stage
-carries a row estimate.
+pull nothing hold nothing. Split across workers a key-only build still holds
+more than it does serially — a table per worker that received a batch, each
+sized for its keys plus a whole batch, keys repeated across tables, donors live
+through the merge — and which worker receives which batch is scheduling: at
+1a81b3cb a build whose keys fit its budget serially was refused on some runs and
+not others, more often on more cores (10,000 selected int rows at 512 KiB
+answered 6 of 6 times on 1 worker, 3 of 6 on 2, 0 of 6 on 24, 1 of 6 on 32).
+Under a budget the build now chooses its worker count before it inserts a key
+(`keyOnlyWorkersFor`): it runs in parallel only on a worker count whose worst
+case (`parallelKeyOnlyBound`) fits the budget's room, which needs an integer key
+and a row bound the planner proved (`HashJoin.BuildRowBound`, from
+`findScanRowBound`: a catalog table's manifest row count under operators that
+never add rows), and is serial otherwise; a build with no budget keeps one
+worker per `runtime.NumCPU()`. Its outcome for a statement, its data and the
+budget's room is then the same on any core count
+(`exec.TestKeyOnlyOutcomeIndependentOfWorkerCount`,
+`exec.TestParallelKeyOnlyBoundHolds`). Remaining bounds: the worker count
+follows `runtime.NumCPU()`, not `WADJET_SCAN_WORKERS`; a DAG worker's key-only
+build carries no proved bound, so it is serial whenever the worker's pool has a
+budget; a DAG worker's NE build declines only when its stage carries a row
+estimate.
