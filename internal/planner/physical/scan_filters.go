@@ -197,6 +197,50 @@ func groupKeyNDVEstimate(child *logical.Node, groupByCols []string) int64 {
 	return est
 }
 
+// findScanRowBound is an upper bound on the rows node produces, when one can
+// be proved from the catalog, and 0 otherwise. It is not an estimate: it holds
+// only through operators that never produce more rows than they read — a
+// filter, a projection with no set-returning item, a sort, a limit, DISTINCT —
+// over a catalog table's scan, whose manifest row count bounds what the scan
+// reads (deletes and samples only remove rows), and a set operation adds its
+// arms' bounds. Anything else — a join, an aggregate (grouping sets can emit
+// more groups than rows), a window, a table function, a recursive CTE — has
+// no bound here. A key-only hash join build relies on it to choose its worker
+// count under a budget (exec.HashJoin.BuildRowBound).
+func findScanRowBound(node *logical.Node) int64 {
+	if node == nil {
+		return 0
+	}
+	switch node.Type {
+	case logical.NodeScan:
+		if node.TableName == "" || node.IsTableFunc || node.RecursiveCTE != nil || len(node.Children) > 0 {
+			return 0
+		}
+		return max(node.ScanRowEstimate, 0)
+	case logical.NodeProject:
+		if logical.ProjectsASet(node) || len(node.Children) != 1 {
+			return 0
+		}
+		return findScanRowBound(node.Children[0])
+	case logical.NodeFilter, logical.NodeSort, logical.NodeLimit, logical.NodeDistinct:
+		if len(node.Children) != 1 {
+			return 0
+		}
+		return findScanRowBound(node.Children[0])
+	case logical.NodeUnion, logical.NodeIntersect, logical.NodeExcept:
+		var total int64
+		for _, c := range node.Children {
+			b := findScanRowBound(c)
+			if b <= 0 {
+				return 0
+			}
+			total += b
+		}
+		return total
+	}
+	return 0
+}
+
 func findScanRowEstimate(node *logical.Node) int64 {
 	if node == nil {
 		return 0

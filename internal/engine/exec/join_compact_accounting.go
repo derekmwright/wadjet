@@ -3,20 +3,133 @@
 package exec
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"sync/atomic"
+
+	"github.com/derekmwright/wadjet/internal/engine/batch"
 )
 
-// keyOnlyBuildWorkers is how many workers a key-only build uses; one selects
-// the serial route. It is runtime.NumCPU(), which follows the process's CPU
-// affinity but neither GOMAXPROCS nor the planner's WADJET_SCAN_WORKERS. A
-// variable so a test can select the serial route on a many-core host.
+// keyOnlyBuildWorkers is how many workers a key-only build may use; one
+// selects the serial route. It is runtime.NumCPU(), which follows the
+// process's CPU affinity but neither GOMAXPROCS nor the planner's
+// WADJET_SCAN_WORKERS. Under a budget, keyOnlyWorkersFor may use fewer, or the
+// serial route. A variable so a test can select the serial route on a
+// many-core host, or a 32-worker build on a smaller one; unexported, so only
+// this package's tests reach it.
 var keyOnlyBuildWorkers = runtime.NumCPU
 
 // CompactBloomsOmitted counts compact builds that finished without a bloom
 // filter because its reservation was refused.
 var CompactBloomsOmitted atomic.Int64
+
+// KeyOnlySerialByBudget counts key-only builds that could have run in
+// parallel and took the serial route because keyOnlyWorkersFor found no
+// worker count whose worst case fits the budget's room.
+var KeyOnlySerialByBudget atomic.Int64
+
+// keyOnlyWorkersFor chooses how many workers a key-only build uses — at most
+// limit, and 1 for the serial route — before any key is inserted. first is the
+// build's first batch, read but not yet inserted (nil: an empty build).
+//
+// Split across workers, a key-only build holds more than it does serially:
+// every worker that receives a batch makes a table sized for its keys plus a
+// whole batch, a key repeated across workers sits in several tables, and the
+// merge grows the adopted table while the donors are still live. Which worker
+// receives which batch is scheduling, so a parallel build near its budget was
+// refused on some runs and not others, and more often the more workers there
+// were — a refusal that depended on the machine's core count, of a build whose
+// keys fit the budget serially (#1706, line 1706p round 3).
+//
+// So a budgeted build runs in parallel only with a worker count whose worst
+// case (parallelKeyOnlyBound) fits the room the budget has now; otherwise it
+// is serial. The worst case needs a proved bound on the rows the build reads
+// (BuildRowBound, never the estimate BuildRowHint: an estimate below the real
+// rows would bring the dependence back) and an integer key (single or dual): a
+// byte-encoded key's arena grows with key bytes nothing bounds before the
+// build reads them. Without either, a budgeted build is serial. A build with
+// no budget, which nothing can refuse, keeps every worker.
+//
+// When the parallel route is chosen it cannot be refused by its own growth,
+// and the serial route — which needs less than that bound — would not have
+// been either; when it is not chosen the build is serial whatever the core
+// count. Either way the outcome for a statement, its data and the budget's
+// room no longer depends on the number of workers.
+func (h *HashJoin) keyOnlyWorkersFor(first *batch.RecordBatch, limit int) int {
+	if limit <= 1 || first == nil || h.MemTracker == nil {
+		return limit
+	}
+	budget := h.MemTracker.Budget()
+	if budget <= 0 {
+		return limit
+	}
+	if h.BuildRowBound <= 0 {
+		return 1
+	}
+	keyIdx := make([]int, len(h.RightKeys))
+	for i, col := range h.RightKeys {
+		keyIdx[i] = columnIndexFallback(first, col)
+	}
+	if useInt, useDual := h.intKeyRoute(first, keyIdx); !useInt && !useDual {
+		return 1
+	}
+	room := budget - h.MemTracker.Used()
+	for w := limit; w > 1; w-- {
+		if h.parallelKeyOnlyBound(h.BuildRowBound, w) <= room {
+			return w
+		}
+	}
+	return 1
+}
+
+// parallelKeyOnlyBound is the most an integer-keyed parallel key-only build of
+// at most rows rows, on w workers, reserves at once (the bloom aside: it is
+// optional and omitted when refused, so it never refuses a build). It follows
+// the build's own sizing:
+//
+//   - a worker's table starts at tableSlotsFor(max(rows/w, 64)) slots (or
+//     smaller when that is refused) and, before each batch of n rows, grows by
+//     doubling until d+n keys fit at 70% load, where d is what it holds. A
+//     table that grew is therefore under 2*(d+n)*10/7 slots, and d+n is at
+//     most the rows that worker has read, so however the batches fall the
+//     workers' tables together hold at most w*(start+1) + 20*rows/7 slots — S;
+//   - a rehash keeps the old array (at most half the new one) live beside the
+//     new one, so the workers together hold at most 1.5*S;
+//   - the merge grows the adopted table only to fit the keys it holds, at most
+//     rows, so to under 20*rows/7 slots — F — while the donors, the adopted
+//     table's old array among them (at most S), are still live.
+//
+// An entry is 16 bytes either way. Add the index part headers and the join's
+// key buffer, which are reserved before the first key.
+func (h *HashJoin) parallelKeyOnlyBound(rows int64, w int) int64 {
+	start := int64(tableSlotsFor(int(max(rows/int64(w), 64))))
+	s := int64(w)*(start+1) + (20*rows+6)/7
+	f := (20*rows+6)/7 + 1
+	slots := s + (s+1)/2 + f
+	return slots*intEntryBytes + int64(cap(h.parts))*sizeofJoinIndexPart + int64(cap(h.keyBuf))
+}
+
+// peekedSource hands back a batch already read from inner, then inner's own
+// batches. inner was initialized by the caller, who also closes it.
+type peekedSource struct {
+	first  *batch.RecordBatch
+	served bool
+	inner  Source
+}
+
+func (s *peekedSource) Init(context.Context) error { return nil }
+func (s *peekedSource) Close() error               { return nil }
+func (s *peekedSource) Next(ctx context.Context) (*batch.RecordBatch, error) {
+	if s.first == nil {
+		return nil, nil // the inner source's first Next already said it is empty
+	}
+	if !s.served {
+		s.served = true
+		return s.first, nil
+	}
+	return s.inner.Next(ctx)
+}
 
 // CompactNEDeclined counts NE-eligible joins that took the generic filtered,
 // spillable build because the distinct-pair state was estimated not to fit.

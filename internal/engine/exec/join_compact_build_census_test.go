@@ -30,6 +30,7 @@ type cbGenSource struct {
 	str    bool // a ~40-byte string key instead of an int64 one
 	ne     bool // add an int64 value column v (two distinct values per key)
 	dup    int  // each key repeats dup times (1 = distinct)
+	mod    int  // when > 0, keys cycle modulo mod: every batch repeats the same keys
 	nulls  int  // every nulls-th key is NULL (0 = none)
 	sel    bool // batches carry a selection vector over their even rows
 	next   int
@@ -112,11 +113,14 @@ type cbRow struct {
 	keyNull, valNull bool
 }
 
-// row is generated row i: key i/dup (NULL every nulls-th row), and for NE a
-// value i%3 (NULL on the row after each NULL key), so a key spans one, two or
-// three distinct values.
+// row is generated row i: key i/dup (modulo mod when set; NULL every nulls-th
+// row), and for NE a value i%3 (NULL on the row after each NULL key), so a key
+// spans one, two or three distinct values.
 func (s *cbGenSource) row(i int) cbRow {
 	r := cbRow{key: int64(i / max(s.dup, 1)), val: int64(i % 3)}
+	if s.mod > 0 {
+		r.key %= int64(s.mod)
+	}
 	if s.nulls > 0 {
 		r.keyNull = i%s.nulls == 0
 		r.valNull = i%s.nulls == 1

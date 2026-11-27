@@ -243,6 +243,13 @@ type HashJoin struct {
 	// When set, the arena and hash table are pre-allocated to avoid repeated growth.
 	BuildRowHint int64
 
+	// BuildRowBound, when positive, is an upper bound the planner PROVED on
+	// the rows the build side produces (findScanRowBound): a catalog table's
+	// row count under operators that never add rows. Unlike BuildRowHint it
+	// is never a guess, so a budgeted key-only build may rely on it to choose
+	// its worker count (keyOnlyWorkersFor). 0: no bound.
+	BuildRowBound int64
+
 	// BuildSchemaHint / ProbeSchemaHint declare each side's output columns at
 	// PLAN time, for the case where that side delivers no batch at all and the
 	// runtime therefore never learns its schema.
@@ -719,23 +726,29 @@ func (h *HashJoin) tryEnableIntKey(b *batch.RecordBatch) {
 		hint = n
 	}
 	h.indexHint = hint
-	if len(h.buildKeyIdx) == 1 && h.buildKeyIdx[0] >= 0 {
-		col := b.Columns[h.buildKeyIdx[0]]
-		if joinKeyUsesIntPath(h.KeyTypes, 0, col.Type) {
-			h.useIntKey = true
-			return
+	h.useIntKey, h.useDualIntKey = h.intKeyRoute(b, h.buildKeyIdx)
+}
+
+// intKeyRoute reports which integer fast path a build whose key columns sit at
+// keyIdx in b takes: one integer key column (useInt), exactly two (useDual), or
+// neither (the byte-encoded key route). It reads b's types only.
+func (h *HashJoin) intKeyRoute(b *batch.RecordBatch, keyIdx []int) (useInt, useDual bool) {
+	if len(keyIdx) == 1 && keyIdx[0] >= 0 {
+		if joinKeyUsesIntPath(h.KeyTypes, 0, b.Columns[keyIdx[0]].Type) {
+			return true, false
 		}
 	}
 	// Two-int-key fast path: exactly 2 integer key columns.
 	// Uses composite hash in intHashTable with equality verification
 	// during chain traversal. Avoids string serialization + map[string] overhead.
-	if len(h.buildKeyIdx) == 2 && h.buildKeyIdx[0] >= 0 && h.buildKeyIdx[1] >= 0 {
-		col0 := b.Columns[h.buildKeyIdx[0]]
-		col1 := b.Columns[h.buildKeyIdx[1]]
+	if len(keyIdx) == 2 && keyIdx[0] >= 0 && keyIdx[1] >= 0 {
+		col0 := b.Columns[keyIdx[0]]
+		col1 := b.Columns[keyIdx[1]]
 		if joinKeyUsesIntPath(h.KeyTypes, 0, col0.Type) && joinKeyUsesIntPath(h.KeyTypes, 1, col1.Type) {
-			h.useDualIntKey = true
+			return false, true
 		}
 	}
+	return false, false
 }
 
 // nullBuildKey records a real build row and increments buildRows, but never indexes it:
@@ -1139,10 +1152,27 @@ func (h *HashJoin) Build(ctx context.Context, source Source) error {
 	workers := joinBuildWorkers(keyOnlyBuildWorkers())
 
 	// Key-only builds (semi/anti joins without filter) store no batches —
-	// only the key index and bloom filter. Parallel is safe since there is
-	// no merge overhead (each worker inserts directly into the shared table).
+	// only the key index and bloom filter — and may build per-worker tables in
+	// parallel and merge them. How many workers, or the serial route, is
+	// decided here from the budget, the planner's proved row bound and the
+	// first batch's key types, before a single key is inserted
+	// (keyOnlyWorkersFor): split across workers a build holds more than
+	// serially, so a budgeted build takes the parallel route only when it
+	// cannot be refused there. The first batch is read to learn the key route
+	// and handed, untouched, to whichever route runs.
 	if workers > 1 && h.SemiAntiKeyOnly {
-		return h.buildParallelKeyOnly(ctx, source, workers)
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("join build cancelled: %w", err)
+		}
+		first, err := source.Next(ctx)
+		if err != nil {
+			return fmt.Errorf("build source next: %w", err)
+		}
+		source = &peekedSource{first: first, inner: source}
+		if w := h.keyOnlyWorkersFor(first, workers); w > 1 {
+			return h.buildParallelKeyOnly(ctx, source, w)
+		}
+		KeyOnlySerialByBudget.Add(1)
 	}
 
 	// A distinct-pair NE build cannot spill. When its state is estimated not

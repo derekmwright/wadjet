@@ -64,6 +64,7 @@ func cbJoin(t *testing.T, jt JoinType, src *cbGenSource, tr *memory.Tracker, spi
 		hj.SemiAntiKeyOnly = true
 	}
 	hj.BuildRowHint = int64(src.n)
+	hj.BuildRowBound = int64(src.n) // the generator's rows: a true bound
 	hj.MemTracker = tr
 	if spill {
 		sm, err := memory.NewSpillManager(t.TempDir(), tr)
@@ -321,9 +322,16 @@ func TestCompactBuildHeldEqualsCharged(t *testing.T) {
 						if err != nil {
 							t.Fatalf("build: %v", err)
 						}
+						want := r.want
+						if want == "parallel key-only" && sh.name == "str" && budget > 0 {
+							// A byte-encoded key is serial under a budget
+							// (keyOnlyWorkersFor); the unbudgeted cell keeps
+							// the parallel string route covered.
+							want = "serial key-only"
+						}
 						if src.n > 0 {
-							if points == 0 || !routes[r.want] || len(routes) != 1 {
-								t.Fatalf("routes seen %v at %d points, want only %q", routes, points, r.want)
+							if points == 0 || !routes[want] || len(routes) != 1 {
+								t.Fatalf("routes seen %v at %d points, want only %q", routes, points, want)
 							}
 						}
 						if r.ne && src.n > 0 && !hj.neActive {
@@ -445,9 +453,10 @@ func TestCompactBuildFailureReleasesEverything(t *testing.T) {
 // TestKeyOnlyMergeRefusalAndBloomOmission: the parallel merge's growth is
 // refusable (a refusal mid-merge drops every table and every charge), and a
 // refused bloom is omitted, not allocated uncharged: the build answers
-// without it.
+// without it. Integer keys only: a byte-encoded key never takes the parallel
+// route under a budget (keyOnlyWorkersFor), and without one nothing refuses.
 func TestKeyOnlyMergeRefusalAndBloomOmission(t *testing.T) {
-	for _, str := range []bool{false, true} {
+	for _, str := range []bool{false} {
 		t.Run(fmt.Sprintf("merge/str=%v", str), func(t *testing.T) {
 			withKeyOnlyWorkers(t, 4)
 			src := newCBGen(120_000, str, false)
