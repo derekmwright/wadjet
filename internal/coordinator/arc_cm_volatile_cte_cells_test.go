@@ -65,7 +65,13 @@ var cmCells = []cmCell{
 	{"ref2_not_in/det", "WITH s AS (SELECT id, v AS r FROM tb_big WHERE id <= 50) SELECT count(*) FROM s WHERE r NOT IN (SELECT r FROM s)", "0", [7]string{"PG", "PG", "PG", "PG", "PG", "PG", "PG"}},
 	{"ref2_not_in/rnd", "WITH s AS (SELECT id, random() AS r FROM tb_big WHERE id <= 50) SELECT count(*) FROM s WHERE r NOT IN (SELECT r FROM s)", "0", [7]string{"PG", "PG", "PG", "PG", "PG", "PG", "PG"}},
 	{"ref2_not_in/aggrnd", "WITH s AS (SELECT 1 AS id, sum(random()) AS r FROM tb_big) SELECT count(*) FROM s WHERE r NOT IN (SELECT r FROM s)", "0", [7]string{"PG", "PG", "NOT", "NOT", "NOT", "NOT", "PG"}},
-	{"ref2_not_in/ts", "WITH s AS (SELECT id, v AS r FROM tb_big TABLESAMPLE BERNOULLI (50)) SELECT count(*) FROM s WHERE r NOT IN (SELECT r FROM s)", "0", [7]string{"PG", "PG", "ANY", "ANY", "ANY", "ANY", "ANY"}},
+	// ~10,000 distinct float8 keys (a byte-encoded key: the serial key-only
+	// build) need a 16,384-slot table grown beside its 8,192-slot one, about
+	// 450 KB, beside ~100 KB the statement's other operators hold (forced
+	// under "spill tracking"): past 512 KiB on every core count, so
+	// the spilled arm refuses honestly; single answers PostgreSQL's 0 (#1706,
+	// line 1706p round 3).
+	{"ref2_not_in/ts", "WITH s AS (SELECT id, v AS r FROM tb_big TABLESAMPLE BERNOULLI (50)) SELECT count(*) FROM s WHERE r NOT IN (SELECT r FROM s)", "0", [7]string{"PG", "ERR (uncoded) building physical plan: building hash table: hash join key-only build (anti join, build keys [r]):", "ANY", "ANY", "ANY", "ANY", "ANY"}},
 	{"ref2_not_in/uuid", "WITH s AS (SELECT id, CAST(uuid() AS TEXT) AS r FROM tb_big WHERE id <= 50) SELECT count(*) FROM s WHERE r NOT IN (SELECT r FROM s)", "0", [7]string{"PG", "PG", "PG", "PG", "PG", "PG", "PG"}},
 	{"ref2_not_exists/det", "WITH s AS (SELECT id, v AS r FROM tb_big WHERE id <= 50) SELECT count(*) FROM s WHERE NOT EXISTS (SELECT 1 FROM s s2 WHERE s2.r = s.r)", "0", [7]string{"PG", "PG", "PG", "PG", "PG", "PG", "ERR"}},
 	{"ref2_not_exists/rnd", "WITH s AS (SELECT id, random() AS r FROM tb_big WHERE id <= 50) SELECT count(*) FROM s WHERE NOT EXISTS (SELECT 1 FROM s s2 WHERE s2.r = s.r)", "0", [7]string{"PG", "PG", "PG", "PG", "PG", "PG", "ERR"}},
