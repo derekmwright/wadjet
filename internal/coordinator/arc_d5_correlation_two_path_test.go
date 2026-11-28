@@ -5,7 +5,10 @@ package coordinator
 import (
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +107,20 @@ type arcD5Cell struct {
 	// The degradation itself is a finding and is reported as such; it belongs
 	// to the re-run's memory lifetime, not to the rendering.
 	skipBudgetedArm bool
+	// oneScanWorkerSpilledRefusal, when set, names the ONE refusal the
+	// budgeted arm may give INSTEAD of `want`, and only when the process has
+	// one scan worker (WADJET_SCAN_WORKERS=1, or a one-CPU affinity with the
+	// variable unset: the planner's own scanParallelism rule). Every listed
+	// substring must be in the error. With two or more scan workers the arm
+	// must answer `want`, and any other answer or error fails on every host.
+	//
+	// It exists for a refusal whose dependence on the worker count belongs to
+	// a SIBLING operator's forced charge, not to the refused build's own
+	// footprint: the build asks for the same bytes on the same route either
+	// way, and what varies is how much of the budget another operator has
+	// already force-charged. Each cell that sets it names the forced charge's
+	// owner in its substrings and its issue line in its comment.
+	oneScanWorkerSpilledRefusal []string
 	// wantDAG, when set, is what the two DAG arms must answer INSTEAD of
 	// `want`.
 	wantDAG []string
@@ -1445,6 +1462,23 @@ func TestArcD5CorrelationMatchesPostgres(t *testing.T) {
 				if arm == "spilled" && tc.wantErrLikeSpilled != "" {
 					wantErr = tc.wantErrLikeSpilled
 				}
+				if arm == "spilled" && err != nil && wantErr == "" && len(tc.oneScanWorkerSpilledRefusal) > 0 {
+					if w := arcD5ScanWorkers(); w != 1 {
+						t.Errorf("spilled arm: refused with %d scan workers; this cell may refuse "+
+							"only with ONE scan worker\n  %v\n  SQL: %s", w, err, tc.sql)
+						return
+					}
+					for _, sub := range tc.oneScanWorkerSpilledRefusal {
+						if !strings.Contains(err.Error(), sub) {
+							t.Errorf("spilled arm, one scan worker: error %v\n  want one containing "+
+								"each of %q (missing %q)\n  SQL: %s",
+								err, tc.oneScanWorkerSpilledRefusal, sub, tc.sql)
+							return
+						}
+					}
+					t.Logf("spilled arm, one scan worker: the pinned refusal: %v", err)
+					return
+				}
 				if wantErr != "" {
 					if err == nil {
 						t.Errorf("%s arm: answered %v, but this shape must be LOUD\n"+
@@ -1531,6 +1565,19 @@ func TestArcD5CorrelationMatchesPostgres(t *testing.T) {
 			}
 		})
 	}
+}
+
+// arcD5ScanWorkers is the planner's scan-worker count as the process sees it
+// (physical.scanParallelism's rule, which is unexported): WADJET_SCAN_WORKERS
+// when it is a positive integer, otherwise runtime.NumCPU, which follows the
+// CPU affinity (taskset).
+func arcD5ScanWorkers() int {
+	if v := os.Getenv("WADJET_SCAN_WORKERS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return runtime.NumCPU()
 }
 
 var arcD5RouteNames = [5]string{
@@ -1645,7 +1692,28 @@ func arcD5DerivedInnerCells() []arcD5Cell {
 				`SELECT 1 FROM (SELECT c_bool AS k FROM typemx WHERE id >= 15 AND id < 600 ` +
 				`GROUP BY c_bool) b WHERE a.c_bool = b.k)`,
 			want:   []string{"n=int64:29"},
-			pgSays: "29 — the same number the re-run spelling of this answers"},
+			pgSays: "29 — the same number the re-run spelling of this answers",
+			// The 512 KiB arm with ONE scan worker refuses, honestly, and the
+			// refusal is the semi join's key-only build's own: it asks for one
+			// 8,288-byte string-arena chunk while holding 472 bytes, on the
+			// same serial key-only route it takes with any worker count. What
+			// varies with the worker count is a SIBLING's forced charge: with
+			// one worker the `GROUP BY c_bool` aggregate is one unpartitioned
+			// sink presized to the whole input estimate (about 585 rows for 2
+			// groups) and force-charged as "spill tracking" (517,882 of the
+			// 524,288 bytes, measured); with two or more its clones presize to
+			// rows/k and the build fits. That presize is pre-existing and is
+			// its own line on #1706 (issuecomment-7246226345); before 1706p
+			// the key-only build was never charged, so nothing saw it. When
+			// the presize is bounded this cell answers on one worker too, and
+			// the pin still holds; it fails if the arm refuses with two or
+			// more workers or answers anything but 29.
+			oneScanWorkerSpilledRefusal: []string{
+				"hash join key-only build (semi join, build keys [k])",
+				"this build cannot spill",
+				"of which forced=",
+				`"spill tracking"`,
+			}},
 		{issue: "#852", name: "exists_over_a_comma_joined_inner",
 			sql: `SELECT COUNT(*) AS n FROM mk_outer a WHERE EXISTS (` +
 				`SELECT 1 FROM mk_inner b, mk_dim d WHERE b.g = d.k AND b.n = a.n)`,
