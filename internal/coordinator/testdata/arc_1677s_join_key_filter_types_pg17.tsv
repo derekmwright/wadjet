@@ -1,0 +1,141 @@
+# PostgreSQL answers for the #1677s join-key filter type matrix, measured by TestArc1677sMeasurePostgres.
+# PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit / C / C / UTF8
+# name<TAB>answer (the count, or ERR <sqlstate>)
+cascade/hopA/dk4~k4	20
+cascade/hopA/dk4~k8	20
+cascade/hopA/dk4~km	20
+cascade/hopA/dk4~kf	20
+cascade/hopA/dk4~kd	ERR 42883
+cascade/hopA/dk4~kts	ERR 42883
+cascade/hopA/dk4~ks	ERR 42883
+cascade/hopA/dk8~k4	20
+cascade/hopA/dk8~k8	20
+cascade/hopA/dk8~km	20
+cascade/hopA/dk8~kf	20
+cascade/hopA/dk8~kd	ERR 42883
+cascade/hopA/dk8~kts	ERR 42883
+cascade/hopA/dk8~ks	ERR 42883
+cascade/hopA/dkm~k4	20
+cascade/hopA/dkm~k8	20
+cascade/hopA/dkm~km	20
+cascade/hopA/dkm~kf	20
+cascade/hopA/dkm~kd	ERR 42883
+cascade/hopA/dkm~kts	ERR 42883
+cascade/hopA/dkm~ks	ERR 42883
+cascade/hopA/dkm3~k4	20
+cascade/hopA/dkm3~k8	20
+cascade/hopA/dkm3~km	20
+cascade/hopA/dkm3~kf	20
+cascade/hopA/dkm3~kd	ERR 42883
+cascade/hopA/dkm3~kts	ERR 42883
+cascade/hopA/dkm3~ks	ERR 42883
+cascade/hopA/dkf~k4	20
+cascade/hopA/dkf~k8	20
+cascade/hopA/dkf~km	20
+cascade/hopA/dkf~kf	20
+cascade/hopA/dkf~kd	ERR 42883
+cascade/hopA/dkf~kts	ERR 42883
+cascade/hopA/dkf~ks	ERR 42883
+cascade/hopA/dkd~k4	ERR 42883
+cascade/hopA/dkd~k8	ERR 42883
+cascade/hopA/dkd~km	ERR 42883
+cascade/hopA/dkd~kf	ERR 42883
+cascade/hopA/dkd~kd	20
+cascade/hopA/dkd~kts	20
+cascade/hopA/dkd~ks	ERR 42883
+cascade/hopA/dkts~k4	ERR 42883
+cascade/hopA/dkts~k8	ERR 42883
+cascade/hopA/dkts~km	ERR 42883
+cascade/hopA/dkts~kf	ERR 42883
+cascade/hopA/dkts~kd	20
+cascade/hopA/dkts~kts	20
+cascade/hopA/dkts~ks	ERR 42883
+cascade/hopA/dks~k4	ERR 42883
+cascade/hopA/dks~k8	ERR 42883
+cascade/hopA/dks~km	ERR 42883
+cascade/hopA/dks~kf	ERR 42883
+cascade/hopA/dks~kd	ERR 42883
+cascade/hopA/dks~kts	ERR 42883
+cascade/hopA/dks~ks	20
+cascade/hopB/bid~id	20
+cascade/hopB/bid~id8	20
+cascade/hopB/bid~idm	20
+cascade/hopB/bid~idd	ERR 42883
+cascade/hopB/bid~idts	ERR 42883
+cascade/hopB/b8~id	20
+cascade/hopB/b8~id8	20
+cascade/hopB/b8~idm	20
+cascade/hopB/b8~idd	ERR 42883
+cascade/hopB/b8~idts	ERR 42883
+cascade/hopB/bm~id	20
+cascade/hopB/bm~id8	20
+cascade/hopB/bm~idm	20
+cascade/hopB/bm~idd	ERR 42883
+cascade/hopB/bm~idts	ERR 42883
+cascade/hopB/bf~id	20
+cascade/hopB/bf~id8	20
+cascade/hopB/bf~idm	20
+cascade/hopB/bf~idd	ERR 42883
+cascade/hopB/bf~idts	ERR 42883
+cascade/hopB/bdd~id	ERR 42883
+cascade/hopB/bdd~id8	ERR 42883
+cascade/hopB/bdd~idm	ERR 42883
+cascade/hopB/bdd~idd	20
+cascade/hopB/bdd~idts	20
+cascade/hopB/bts~id	ERR 42883
+cascade/hopB/bts~id8	ERR 42883
+cascade/hopB/bts~idm	ERR 42883
+cascade/hopB/bts~idd	20
+cascade/hopB/bts~idts	20
+cascade/four/rk4~r4	60
+cascade/four/rk8~r8	60
+cascade/four/rk4~r8	60
+cascade/four/rk8~r4	60
+cascade/four/dkm~k4	60
+cascade/four/dkts~kd	60
+cascade/four/dk8~k4	60
+cascade/derived/target_computed	20
+cascade/derived/target_rename	50
+cascade/derived/target_rename_swap	50
+cascade/derived/target_cast	20
+cascade/derived/target_passthrough	20
+cascade/derived/emitter_computed	20
+cascade/derived/emitter_rename	20
+cascade/derived/hopB_target_computed	20
+cascade/derived/hopB_emitter_computed	20
+cascade/mask/target_hopA	200
+cascade/mask/emitter_hopA	20
+cascade/mask/target_hopB	200
+cascade/mask/emitter_hopB	20
+dynfilter/bid~id	20
+dynfilter/bid~id8	20
+dynfilter/bid~idm	20
+dynfilter/bid~idd	ERR 42883
+dynfilter/b8~id	20
+dynfilter/b8~id8	20
+dynfilter/b8~idm	20
+dynfilter/b8~idd	ERR 42883
+dynfilter/bm~id	20
+dynfilter/bm~id8	20
+dynfilter/bm~idm	20
+dynfilter/bm~idd	ERR 42883
+dynfilter/bdd~id	ERR 42883
+dynfilter/bdd~id8	ERR 42883
+dynfilter/bdd~idm	ERR 42883
+dynfilter/bdd~idd	20
+dynfilter/bts~id	ERR 42883
+dynfilter/bts~id8	ERR 42883
+dynfilter/bts~idm	ERR 42883
+dynfilter/bts~idd	20
+dynfilter/mask/target	200
+dynfilter/mask/emitter	20
+dynfilter/derived/target_computed	20
+dynfilter/derived/emitter_computed	20
+semianti/bid~id	150
+semianti/b8~id8	150
+semianti/bid~id8	150
+semianti/b8~id	150
+semianti/bm~id	150
+semianti/bid~idm	150
+semianti/bts~idd	150
+semianti/bdd~idts	150

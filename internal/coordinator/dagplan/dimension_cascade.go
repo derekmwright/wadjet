@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"sync/atomic"
+
+	"github.com/derekmwright/wadjet/internal/storage/parquet"
 )
 
 // DimensionCascade gates markDimensionCascade. Kill switch
@@ -175,20 +177,23 @@ func (p *StagePlanner) markDimensionCascadeOnce(ctx context.Context, stages []St
 			// Columns; bare-name membership cannot tell them apart).
 			rawLeftKey, rawRightKey string
 			buildDep                string
+			// pairTypes is the join's resolved common type for the key
+			// pair (JoinKeyTypes): a promotion the filter proof refuses.
+			pairTypes []parquet.TypeID
 		}
 		var legs []leg
 		for _, cj := range chainJoins {
 			if len(cj.JoinLeftKeys) == 1 && len(cj.JoinRightKeys) == 1 {
-				legs = append(legs, leg{cj.JoinType, baseColName(cj.JoinLeftKeys[0]), baseColName(cj.JoinRightKeys[0]), cj.JoinLeftKeys[0], cj.JoinRightKeys[0], cj.RightDepStage})
+				legs = append(legs, leg{cj.JoinType, baseColName(cj.JoinLeftKeys[0]), baseColName(cj.JoinRightKeys[0]), cj.JoinLeftKeys[0], cj.JoinRightKeys[0], cj.RightDepStage, cj.JoinKeyTypes})
 			}
 			for _, c := range cj.ChainedJoins {
 				if len(c.JoinLeftKeys) == 1 && len(c.JoinRightKeys) == 1 {
-					legs = append(legs, leg{c.JoinType, baseColName(c.JoinLeftKeys[0]), baseColName(c.JoinRightKeys[0]), c.JoinLeftKeys[0], c.JoinRightKeys[0], c.BuildDepStage})
+					legs = append(legs, leg{c.JoinType, baseColName(c.JoinLeftKeys[0]), baseColName(c.JoinRightKeys[0]), c.JoinLeftKeys[0], c.JoinRightKeys[0], c.BuildDepStage, c.JoinKeyTypes})
 				}
 			}
 			for _, fu := range cj.FusedJoins {
 				if len(fu.JoinLeftKeys) == 1 && len(fu.JoinRightKeys) == 1 {
-					legs = append(legs, leg{fu.JoinType, baseColName(fu.JoinLeftKeys[0]), baseColName(fu.JoinRightKeys[0]), fu.JoinLeftKeys[0], fu.JoinRightKeys[0], fu.BuildDepStage})
+					legs = append(legs, leg{fu.JoinType, baseColName(fu.JoinLeftKeys[0]), baseColName(fu.JoinRightKeys[0]), fu.JoinLeftKeys[0], fu.JoinRightKeys[0], fu.BuildDepStage, fu.JoinKeyTypes})
 				}
 			}
 		}
@@ -350,12 +355,24 @@ func (p *StagePlanner) markDimensionCascadeOnce(ctx context.Context, stages []St
 						continue
 					}
 				}
-				dKeyType, ok := p.columnIntType(ctx, d.TableName, legD.rightKey)
+				// Both hops ship a key set from one scan's column onto
+				// another's, and the target reads it in ITS stored
+				// representation: plan a hop only on a proved pair — the
+				// unmodified stored column on both ends, one stored type,
+				// no promotion in the join (filterKeyPair, #1677). The
+				// emitter's type alone used to decide both KeyTypes.
+				dEmit, _ := p.filterKeyStoredType(ctx, d, legD.rightKey)
+				dKeyType, ok := p.filterKeyPair(ctx, dEmit, b0, legD.leftKey, legD.pairTypes)
 				if !ok {
+					note("hopA[%s→%s]: key pair %s.%s → %s.%s not proved the same stored column type", legD.rightKey, legD.leftKey,
+						d.ID, legD.rightKey, b0.ID, legD.leftKey)
 					continue
 				}
-				b0KeyType, ok := p.columnIntType(ctx, b0.TableName, legB.rightKey)
+				b0Emit, _ := p.filterKeyStoredType(ctx, b0, legB.rightKey)
+				b0KeyType, ok := p.filterKeyPair(ctx, b0Emit, t, legB.leftKey, legB.pairTypes)
 				if !ok {
+					note("hopB[%s→%s]: key pair %s.%s → %s.%s not proved the same stored column type", legB.rightKey, legB.leftKey,
+						b0.ID, legB.rightKey, t.ID, legB.leftKey)
 					continue
 				}
 				if stageReaches(d.ID, b0.ID, stages, byID) || stageReaches(b0.ID, t.ID, stages, byID) {

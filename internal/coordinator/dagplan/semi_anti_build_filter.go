@@ -89,8 +89,9 @@ func (p *StagePlanner) markSemiAntiBuildFilters(ctx context.Context, stages []St
 		if !hasColumn(bscan.Columns, buildKey) {
 			continue
 		}
-		// Integer key class via catalog (bloom hashes int64; int32/date
-		// widen losslessly so cross-width probe/build pairs still agree).
+		// Integer key class via catalog. A cross-width pair does NOT agree
+		// (the range is boxed at this KeyType and an int64 bound wraps at
+		// int32), so the emitter must prove this same type below.
 		keyType, ok := p.columnIntType(ctx, bscan.TableName, buildKey)
 		if !ok {
 			continue
@@ -132,11 +133,23 @@ func (p *StagePlanner) markSemiAntiBuildFilters(ctx context.Context, stages []St
 		// internal/engine/exec/dynamic_filter_emit.go): a planner check runs
 		// at a different time, over the catalog, on a column name that may
 		// not be the one that arrives.
-		if s.TableName != "" {
-			probeType, okProbe := p.columnIntType(ctx, s.TableName, probeKey)
-			if !okProbe || probeType != keyType {
-				continue
-			}
+		//
+		// That gap is closed here too (#1677): the pair is planned only when
+		// proved. An emitter SCAN must carry the probe key as its unmodified
+		// stored column; an emitter that is NOT a scan proves its key's type
+		// through the join's own probe declaration (JoinProbeSchema), since
+		// the emitted values are exactly the stream the join reads. The build
+		// key must be B's unmodified stored column of the same type, and the
+		// join must compare the pair at that type. A missing declaration
+		// costs the filter, never an answer.
+		var emitType string
+		if s.Type == StageScan {
+			emitType, _ = p.filterKeyStoredType(ctx, s, probeKey)
+		} else {
+			emitType = joinSideKeyType(j.JoinProbeSchema, j.JoinLeftKeys[0])
+		}
+		if kt, ok := p.filterKeyPair(ctx, emitType, bscan, buildKey, j.JoinKeyTypes); !ok || kt != keyType {
+			continue
 		}
 		// Cycle guard: the stat-dep edge B ← S must not close a loop.
 		if stageReaches(s.ID, bscan.ID, stages, byID) ||

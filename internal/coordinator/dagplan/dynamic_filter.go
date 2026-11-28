@@ -121,6 +121,17 @@ func (p *StagePlanner) applyDynamicFilters(ctx context.Context, stages []Stage) 
 		if buildKeyType != probeKeyType {
 			continue
 		}
+		// Equal catalog types are not yet a proof: both keys must be their
+		// scans' unmodified stored columns (no mask, no computed or renamed
+		// projection) and the join must compare them at that type
+		// (filterKeyPair, #1677).
+		buildEmit, _ := p.filterKeyStoredType(ctx, buildLeaf, j.JoinRightKeys[0])
+		if buildEmit != buildKeyType {
+			buildEmit = ""
+		}
+		if _, ok := p.filterKeyPair(ctx, buildEmit, probeLeaf, j.JoinLeftKeys[0], j.JoinKeyTypes); !ok {
+			continue
+		}
 
 		filterCounter++
 		filterID := fmt.Sprintf("df-%s-%d", j.ID, filterCounter)

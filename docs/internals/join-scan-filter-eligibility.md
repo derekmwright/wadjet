@@ -115,14 +115,35 @@ many-core CI exercises the range filter
 `wadjet/arc_1677r_scan_filter_key_types_test.go`, and on every door
 `internal/coordinator/arc_1677r_scan_filter_key_types_arms_test.go`).
 
-## Not covered here
+## The stage DAG
 
-The DAG's own dynamic filters (`dagplan.applyDynamicFilters`, opt-in through
-`WADJET_DYNAMIC_FILTERS`) and the probe-sourced semi/anti build filters
-(`dagplan.markSemiAntiBuildFilters`) are planned by a different pass, with its
-own leaf-scan walk (`findLeafScanStage`). This guard does not cover them. Each
-has its own type check: `applyDynamicFilters` requires both leaf tables'
-catalog types to be equal and one of INT32, INT64, DATE
-(`StagePlanner.columnIntType`); `markSemiAntiBuildFilters` requires the same of
-the probe stage when it names a table, and otherwise relies on the emit op's
-runtime integer-carrier guard (`exec.dynamicFilterIntKey`).
+The stage DAG plans its key-set filters in its own passes, and they follow the
+same rule in `dagplan`'s vocabulary (#1677 line s,
+`internal/coordinator/dagplan/join_key_filter_proof.go`). Three passes ship a
+key set from one side's join-key values onto the other side's scan: the
+dimension bloom cascade (`markDimensionCascade`, on by default), the opt-in
+dynamic filter (`applyDynamicFilters`, `WADJET_DYNAMIC_FILTERS`) and the
+probe-sourced semi/anti build filter (`markSemiAntiBuildFilters`). Each plans a
+filter only on a pair `filterKeyPair` proves:
+
+- the target, and an emitter that is a scan, carry the key as the scan's
+  unmodified stored column (`filterKeyStoredType`): no mask or denied column in
+  the security projection, no name a projection computes or renames onto;
+- an emitter that is NOT a scan (a join or aggregate output feeding a semi/anti
+  join) has its key's type proved by the join's own probe declaration
+  (`JoinProbeSchema`); a missing declaration costs the filter;
+- both columns have the same stored type (int32, int64 or date), and the join
+  compares them at that type (`JoinKeyTypes` names no promotion).
+
+The worker applies these filters to the target scan's SOURCE batches, ahead of
+every projection, and in the target's stored representation, so a pair that is
+not proved can prune row groups that hold matches. A join key the stage planner
+resolves through a derived table's rename onto its source column (the key is
+rewritten to that column) is the stored column and stays eligible.
+
+There is no worker-side type check. The row-group range prune, the path that
+dropped the rows in every measured case, compares a range boxed at the spec's
+`KeyType` with statistics that carry no logical type (a DECIMAL's and a
+TIMESTAMP's are both int64), so the worker cannot tell a mismatch apart there
+without the file schema reaching the range check; a bloom-only check would leave
+that path open.
