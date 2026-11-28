@@ -6,19 +6,21 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"sync/atomic"
 
+	"github.com/derekmwright/wadjet/internal/optswitch"
 	"github.com/derekmwright/wadjet/internal/storage/parquet"
 )
 
 // DimensionCascade gates markDimensionCascade. Kill switch
 // WADJET_DIMENSION_CASCADE=0.
-var DimensionCascade atomic.Bool
-
-func init() {
-	DimensionCascade.Store(os.Getenv("WADJET_DIMENSION_CASCADE") != "0")
-}
+//
+// Registered with optswitch (the SemiAntiBuildFilter pattern): the cascade
+// prunes a fact scan's row groups and rows by a key set collected from other
+// stages, so it can change the ANSWER, and an ad-hoc env var is invisible to
+// optswitch.All(), so no invariance sweep ever ran a query with it off (#287).
+var DimensionCascade = optswitch.Register("dimension-cascade", "WADJET_DIMENSION_CASCADE",
+	"dimension bloom cascade: prune a fact scan by a filtered dimension's join keys, two hops away")
 
 // DimensionCascadesPlanned counts cascade annotations, process-wide.
 var DimensionCascadesPlanned atomic.Int64
@@ -65,7 +67,7 @@ const (
 // exclude outer-build shapes. An unmatched inner-form probe produces no row.
 // See docs/internals/dimension-bloom-cascade.md for the design.
 func (p *StagePlanner) markDimensionCascade(ctx context.Context, stages []Stage) []Stage {
-	if !DimensionCascade.Load() {
+	if !DimensionCascade.On() {
 		return stages
 	}
 	byID := make(map[string]int, len(stages))

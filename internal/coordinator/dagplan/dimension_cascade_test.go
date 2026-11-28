@@ -107,8 +107,8 @@ func TestDimensionCascadeNegatives(t *testing.T) {
 }
 
 func TestDimensionCascadeKillSwitch(t *testing.T) {
-	DimensionCascade.Store(false)
-	defer DimensionCascade.Store(true)
+	prev := DimensionCascade.Set(false)
+	defer DimensionCascade.Set(prev)
 	cat, ctx := setupTPCHCatalog(t)
 	stages := cascadeFixture()
 	NewStagePlanner(physical.NewPlanner(cat)).markDimensionCascade(context.Background(), stages)
