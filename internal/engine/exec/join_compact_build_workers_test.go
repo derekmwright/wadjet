@@ -26,9 +26,7 @@ import (
 // reports the route that ran and the error, closing the join.
 func cbOutcome(t *testing.T, src *cbGenSource, budget int64, w int, check bool) (route string, err error) {
 	t.Helper()
-	prev := keyOnlyBuildWorkers
-	keyOnlyBuildWorkers = func() int { return w }
-	defer func() { keyOnlyBuildWorkers = prev }()
+	defer setJoinBuildCPUsForTest(w)()
 	tr := memory.NewTracker("cb", budget)
 	hj := cbJoin(t, AntiJoin, src, tr, false)
 	restore := SetPhaseHook(func(site PhaseSite, op any) {
@@ -251,5 +249,51 @@ func TestKeyOnlyWorkersForRule(t *testing.T) {
 			cbSameIDs(t, "answer", cbProbe(t, hj, src), cbExpected(src, AntiJoin, cbProbeRows(src)))
 			hj.Close()
 		})
+	}
+}
+
+// TestForceSerialSeamComposesWithTheWorkerRule: the one worker-count facility
+// HashJoin.Build routes by. ForceSerialJoinBuildForTest (#1677) still selects
+// the serial key-only route when the test's CPU count and the budget leave room
+// for the parallel one, and the answer is the same; without it, that shape
+// takes the parallel route on 24 and 32 CPUs.
+func TestForceSerialSeamComposesWithTheWorkerRule(t *testing.T) {
+	for _, w := range []int{24, 32} {
+		restoreCPUs := setJoinBuildCPUsForTest(w)
+		if got := joinBuildWorkers(); got != w {
+			t.Fatalf("joinBuildWorkers() = %d under setJoinBuildCPUsForTest(%d)", got, w)
+		}
+		restoreSerial := ForceSerialJoinBuildForTest()
+		if got := joinBuildWorkers(); got != 1 {
+			t.Fatalf("joinBuildWorkers() = %d under ForceSerialJoinBuildForTest, want 1", got)
+		}
+		restoreSerial()
+		restoreCPUs()
+
+		for _, forced := range []bool{false, true} {
+			src := newCBGen(20_000, false, false)
+			src.sel = true
+			var route string
+			var err error
+			func() {
+				if forced {
+					defer ForceSerialJoinBuildForTest()()
+				}
+				route, err = cbOutcome(t, src, 64<<20, w, true)
+			}()
+			if err != nil {
+				t.Fatalf("w=%d forced=%v: %v", w, forced, err)
+			}
+			want := "parallel key-only"
+			if forced {
+				want = "serial key-only"
+			}
+			if route != want {
+				t.Fatalf("w=%d forced=%v: route %q, want %q", w, forced, route, want)
+			}
+		}
+	}
+	if joinBuildCPUsForTest.Load() != 0 || forceSerialJoinBuild.Load() {
+		t.Fatal("a seam was left set")
 	}
 }

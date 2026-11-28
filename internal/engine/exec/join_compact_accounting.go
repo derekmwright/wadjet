@@ -5,20 +5,10 @@ package exec
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"sync/atomic"
 
 	"github.com/derekmwright/wadjet/internal/engine/batch"
 )
-
-// keyOnlyBuildWorkers is how many workers a key-only build may use; one
-// selects the serial route. It is runtime.NumCPU(), which follows the
-// process's CPU affinity but neither GOMAXPROCS nor the planner's
-// WADJET_SCAN_WORKERS. Under a budget, keyOnlyWorkersFor may use fewer, or the
-// serial route. A variable so a test can select the serial route on a
-// many-core host, or a 32-worker build on a smaller one; unexported, so only
-// this package's tests reach it.
-var keyOnlyBuildWorkers = runtime.NumCPU
 
 // CompactBloomsOmitted counts compact builds that finished without a bloom
 // filter because its reservation was refused.

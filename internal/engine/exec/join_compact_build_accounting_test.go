@@ -44,9 +44,7 @@ func withKeyOnlyWorkers(t *testing.T, n int) {
 	if n <= 0 {
 		return
 	}
-	prev := keyOnlyBuildWorkers
-	keyOnlyBuildWorkers = func() int { return n }
-	t.Cleanup(func() { keyOnlyBuildWorkers = prev })
+	t.Cleanup(setJoinBuildCPUsForTest(n))
 }
 
 // cbJoin is a compact join of type jt over src's schema. A NE join is given

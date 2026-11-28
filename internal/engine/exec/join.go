@@ -1149,7 +1149,7 @@ func (h *HashJoin) Build(ctx context.Context, source Source) error {
 	}
 	defer source.Close()
 
-	workers := joinBuildWorkers(keyOnlyBuildWorkers())
+	workers := joinBuildWorkers()
 
 	// Key-only builds (semi/anti joins without filter) store no batches —
 	// only the key index and bloom filter — and may build per-worker tables in
