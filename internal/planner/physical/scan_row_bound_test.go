@@ -44,7 +44,7 @@ func TestFindScanRowBound(t *testing.T) {
 		{"an empty table's scan", scan(0), 0},
 		{"nil", nil, 0},
 	} {
-		if got := findScanRowBound(c.node); got != c.want {
+		if got := findScanRowBound(c.node, func(n *logical.Node) int64 { return n.ScanRowEstimate }); got != c.want {
 			t.Errorf("%s: findScanRowBound = %d, want %d", c.name, got, c.want)
 		}
 	}

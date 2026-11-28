@@ -381,7 +381,7 @@ func (p *Planner) buildJoin(ctx context.Context, node *logical.Node) (exec.Sourc
 	// A proved upper bound on the build's rows, beside the estimate: a
 	// budgeted key-only build chooses its worker count from it (#1706).
 	if hj.SemiAntiKeyOnly {
-		hj.BuildRowBound = findScanRowBound(node.Children[1])
+		hj.BuildRowBound = findScanRowBound(node.Children[1], p.countedScanRows(ctx))
 	}
 
 	// Determine if build should be deferred: large semi/anti builds overlap

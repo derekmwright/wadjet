@@ -4,6 +4,7 @@
 package physical
 
 import (
+	"context"
 	"strings"
 
 	"github.com/derekmwright/wadjet/internal/engine/batch"
@@ -207,7 +208,10 @@ func groupKeyNDVEstimate(child *logical.Node, groupByCols []string) int64 {
 // more groups than rows), a window, a table function, a recursive CTE — has
 // no bound here. A key-only hash join build relies on it to choose its worker
 // count under a budget (exec.HashJoin.BuildRowBound).
-func findScanRowBound(node *logical.Node) int64 {
+//
+// scanRows is the bound for one catalog table's scan (0: none); the planner
+// passes countedScanRows.
+func findScanRowBound(node *logical.Node, scanRows func(*logical.Node) int64) int64 {
 	if node == nil {
 		return 0
 	}
@@ -216,21 +220,21 @@ func findScanRowBound(node *logical.Node) int64 {
 		if node.TableName == "" || node.IsTableFunc || node.RecursiveCTE != nil || len(node.Children) > 0 {
 			return 0
 		}
-		return max(node.ScanRowEstimate, 0)
+		return max(scanRows(node), 0)
 	case logical.NodeProject:
 		if logical.ProjectsASet(node) || len(node.Children) != 1 {
 			return 0
 		}
-		return findScanRowBound(node.Children[0])
+		return findScanRowBound(node.Children[0], scanRows)
 	case logical.NodeFilter, logical.NodeSort, logical.NodeLimit, logical.NodeDistinct:
 		if len(node.Children) != 1 {
 			return 0
 		}
-		return findScanRowBound(node.Children[0])
+		return findScanRowBound(node.Children[0], scanRows)
 	case logical.NodeUnion, logical.NodeIntersect, logical.NodeExcept:
 		var total int64
 		for _, c := range node.Children {
-			b := findScanRowBound(c)
+			b := findScanRowBound(c, scanRows)
 			if b <= 0 {
 				return 0
 			}
@@ -239,6 +243,35 @@ func findScanRowBound(node *logical.Node) int64 {
 		return total
 	}
 	return 0
+}
+
+// countedScanRows is the row count of the statement's pinned manifest for a
+// catalog table's scan — the files the scan reads — when every file in it
+// carries its count, and 0 otherwise. A file entry with NumRows 0 may hold
+// rows: Catalog.AddFiles accepts an uncounted registration (cmd/security-bench
+// writes one), and summing beside it would claim a bound below the rows the
+// scan returns. Rows an ingester has not flushed are in no manifest and are
+// not read. ScanRowEstimate is the plain sum, an estimate, and stays one.
+func (p *Planner) countedScanRows(ctx context.Context) func(*logical.Node) int64 {
+	return func(node *logical.Node) int64 {
+		if p.Catalog == nil {
+			return 0
+		}
+		m, err := p.GetManifest(ctx, node.TableName)
+		if err != nil || m == nil {
+			return 0
+		}
+		var total int64
+		for _, part := range m.Partitions {
+			for _, f := range part.Files {
+				if f.NumRows <= 0 {
+					return 0
+				}
+				total += f.NumRows
+			}
+		}
+		return total
+	}
 }
 
 func findScanRowEstimate(node *logical.Node) int64 {
