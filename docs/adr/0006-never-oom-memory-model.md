@@ -1397,13 +1397,32 @@ Under a budget the build now chooses its worker count before it inserts a key
 (`keyOnlyWorkersFor`): it runs in parallel only on a worker count whose worst
 case (`parallelKeyOnlyBound`) fits the budget's room, which needs an integer key
 and a row bound the planner proved (`HashJoin.BuildRowBound`, from
-`findScanRowBound`: a catalog table's manifest row count under operators that
-never add rows), and is serial otherwise; a build with no budget keeps one
-worker per `runtime.NumCPU()`. Its outcome for a statement, its data and the
-budget's room is then the same on any core count
-(`exec.TestKeyOnlyOutcomeIndependentOfWorkerCount`,
-`exec.TestParallelKeyOnlyBoundHolds`). Remaining bounds: the worker count
-follows `runtime.NumCPU()`, not `WADJET_SCAN_WORKERS`; a DAG worker's key-only
+`findScanRowBound`: the statement's pinned manifest row count, claimed only
+when every file in it carries its count, under operators that never add rows),
+and is serial otherwise; a build with no budget keeps one worker per
+`runtime.NumCPU()`. The CPU count it starts from is one facility,
+`joinBuildWorkers`, which `ForceSerialJoinBuildForTest` forces to one. Its
+outcome for a statement, its data and the budget's room is then the same on
+any core count (`exec.TestKeyOnlyOutcomeIndependentOfWorkerCount`,
+`exec.TestParallelKeyOnlyBoundHolds`).
+
+That independence is about the build's OWN footprint. Its outcome can still
+change with the planner's scan-worker count through a SIBLING operator's
+forced charge, which leaves less of the budget's room. Measured at the 1706p
+tip on `coordinator.TestArcD5CorrelationMatchesPostgres`,
+`#852/derived_inner_that_renames_its_key_column`, at 512 KiB:
+- with one scan worker the `GROUP BY` under the semi join is one
+  unpartitioned aggregate presized to its whole input estimate and
+  force-charged as "spill tracking" (517,882 bytes);
+- the key-only build, serial either way, is then refused its first 8,288-byte
+  arena chunk, while it holds 472 bytes;
+- with two or more scan workers it answers.
+
+The forced presize is pre-existing and tracked on #1706. The build was
+uncharged before this entry, so nothing saw that charge. The key-only build
+gets no floor or entitlement, and the cell pins the one-worker refusal. Remaining
+bounds: the worker count follows `runtime.NumCPU()`, not `WADJET_SCAN_WORKERS`;
+a DAG worker's key-only
 build carries no proved bound, so it is serial whenever the worker's pool has a
 budget; a DAG worker's NE build declines only when its stage carries a row
 estimate.
