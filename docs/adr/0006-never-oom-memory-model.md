@@ -1426,3 +1426,68 @@ a DAG worker's key-only
 build carries no proved bound, so it is serial whenever the worker's pool has a
 budget; a DAG worker's NE build declines only when its stage carries a row
 estimate.
+
+### 2026-11-29: an aggregate's presize is bounded by its groups and admitted refusably (#1706, line 1706r)
+
+Factual record; no architecture changes. The 1706p entry's sibling charge,
+traced (a per-reservation ledger at the refused build, 1706r): of the 517,882
+forced "spill tracking" bytes, 461,097 were the `GROUP BY c_bool` aggregate's
+up-front capacity — 4,096-slot tables (`InputRowHint` 5,000, the manifest's
+rows; NDV hint 2) holding the 3 groups true, false and NULL — and 56,785 the
+DISTINCT over its output, 500-slot tables for the same 3. All of it was
+initial capacity charged on the first reconcile; none was growth. With 2, 4
+and 24 scan workers the pool held 310,202, 182,426 and 56,789 forced bytes at
+the build's first chunk: the clones' shares, and at 24 the clones had closed
+first.
+
+Under a budget an aggregate's optional capacity is now (a) capped by a group
+estimate where the plan has one — a key made only of BOOLEAN columns has at
+most 3^k groups per grouping set (a fact, which wins), else the NDV hint plus
+12.5% and one NULL slot per key column (a partition's share when partitioned)
+— and (b) reserved through the ordinary, refusable `Tracker.Reserve` for its
+rounded footprint before it is allocated, halved while it exceeds budget/8,
+and abandoned for a 16-slot start when refused. No forced fallback and no
+relief request: an optional capacity never takes room another operator needs.
+The reservation is handed to the tracking charge in place by the next
+reconcile (`Tracker.ConvertToForced`: the forced census grows, `used` does
+not move) or released when the state is dropped first (Close, a whole-state
+reset). This covers the initial tables on every path, the group-state pool's
+first chunk (admitted where it is allocated), the lazily created indexes, and
+the heap-backed flat accumulators; tables recreated after a whole-state spill
+start at 16 slots; a batch's speculative key-array growth is capped at the
+group estimate. The bound is used for sizing only: every structure still
+grows on demand and the per-insert growth checks are unchanged. Gates:
+`exec.TestABooleanKeysPresizeIsItsDomainOnEveryWorkerCount`,
+`exec.TestAnOptionalPresizeIsRefusedNotForced`,
+`exec.TestAnAdmittedPresizeIsChargedOnceAndReleasedExactly`,
+`exec.TestAPresizeBoundSizesAndNeverLimits`. The two aggregates of the #852
+cell now hold 673 bytes each on 1, 2, 4 and 24 scan workers, and the cell
+answers PostgreSQL's 29 on every count; its one-worker allowance is gone.
+
+What stays on the forced route: the 16-slot floor structures; a string
+index's first 8 KiB key-arena chunk, which holds the first key and does not
+scale with any estimate; a batch's key-array growth when there is no group
+estimate (every active row, as before); and all growth. Without a budget
+nothing changes. At the detected default budget the ceiling does not bind,
+so only an NDV hint or a boolean key moves a presize. TPC-H SF0.01, first
+charge per aggregate (all sinks), one scan worker: Q01's 6 groups 1,163,680
+→ 2,368 bytes, Q15's 100 groups 264,544 → 6,496, every other aggregate's
+capacities and charge unchanged; at 24 workers also Q18, whose partitions
+presize to their share of the NDV hint rather than of the input estimate
+(32,768-byte instead of 65,536-byte indexes, 1,663,224 → 876,720 bytes for
+14,979 groups either way). The aggregates TPC-H gives no group estimate
+(Q03, Q04, Q05, Q10, Q12, Q13, …) keep their presize. This does not make a statement's
+outcome independent of the worker count in general: clones still hold their
+real state at once, and their releases are still ordered by the scheduler.
+
+`coordinator.TestF1AKeylessJoinAsksForWhatItNeeds/480`'s control, traced the
+same way at this change's base: the 24 DISTINCT clones' charges are real group
+state (about 200 groups each, 55–75 KB, 1.5 MB together), identical between a
+run that refuses and one that answers; what differs is how many of them have
+closed when the join's first arrival reserves (0–6 of 24 in refusing runs,
+21–23 in answering ones). That is the release-order class the 2026-11-22
+amendment left open; this entry changes neither it nor the pin. Measured
+alone, 60 fresh processes per binary at GOMAXPROCS 1, 2, 4 and the default
+refused every run at the base and at this change; with one scan worker it
+answers PostgreSQL's 3 at both (5 of 5 each), as the 2026-11-23 entry
+records.
