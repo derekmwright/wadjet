@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -78,7 +79,13 @@ func TestReadBufPoolBoundsWhatItHandsOut(t *testing.T) {
 		{64 << 10, 33 << 10},   // the smallest pooled capacity, just inside the bound
 	} {
 		resetReadBufPoolsForTest()
-		seedReadBufPool(c.capacity, 4)
+		// More seeds than there are Ps, not a handful: sync.Pool keeps the
+		// first buffer a P puts in that P's private slot, which no other P can
+		// steal, so if this goroutine migrates between a few puts they can all
+		// sit in private slots and the Get below, on yet another P, misses
+		// (seen once on a 32-core gate runner with four seeds). Past one per P
+		// the rest are in shared queues, which Get does steal from.
+		seedReadBufPool(c.capacity, runtime.GOMAXPROCS(0)+64)
 		h0, _ := ReadBufPoolStats()
 		buf := getReadBuf(c.n)
 		h1, _ := ReadBufPoolStats()
