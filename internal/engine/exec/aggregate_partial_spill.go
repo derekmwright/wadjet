@@ -1743,26 +1743,34 @@ func (h *HashAggregate) resetGroupStateAfterSpill() {
 		h.Spill.ReleaseTracking(h.trackedGroupMem)
 		h.trackedGroupMem = 0
 	}
+	h.releasePresizeHeld()
 	// Reset hash tables. We allocate fresh ones to avoid carrying capacity
 	// debt forward — the freshly drained run was likely large, and the next
-	// run probably starts smaller.
+	// run probably starts smaller. Under a budget the fresh tables start at
+	// presizeFloor (#1706, 1706r): this aggregate has just spilled, so the
+	// room a 4096-slot guess would force-charge is exactly the room it has
+	// not got; they grow on demand from there.
 	// A bucketed index restarts FLAT: the state it indexed is gone, and the
 	// next fill re-converts if it grows back past the threshold
 	// (two_level_hash.go). Exactly one of the two stays non-nil per mode.
+	resetCap := h.presizeBound(4096)
+	if h.presizeBudgetTracker() != nil {
+		resetCap = presizeFloor
+	}
 	if h.intGroupIndex != nil || h.intTwoLevel != nil {
-		h.intGroupIndex = newIntHashTable(h.presizeBound(4096))
+		h.intGroupIndex = newIntHashTable(resetCap)
 		h.intTwoLevel = nil
 	}
 	if h.packedIdx != nil || h.packedTwoLevel != nil {
-		h.packedIdx = newPackedHashTable(h.presizeBound(4096))
+		h.packedIdx = newPackedHashTable(resetCap)
 		h.packedTwoLevel = nil
 	}
 	if h.strGroupIndex != nil {
-		h.strGroupIndex = newStrHashTable(h.presizeBound(4096))
+		h.strGroupIndex = newStrHashTable(resetCap)
 	}
 	// Typed-generic lookup state: slot indices are dead after a full reset.
 	if h.genKeyIdx != nil {
-		h.genKeyIdx = newIntHashTable(h.presizeBound(4096))
+		h.genKeyIdx = newIntHashTable(resetCap)
 	}
 	h.genKeyNext = nil
 	h.intGroupStates = nil
@@ -1797,6 +1805,9 @@ func (h *HashAggregate) resetGroupStateAfterSpill() {
 	// the slice headers above are nil. Resetting the pool lets GC reclaim
 	// the chunks; without this, the chunk arrays stay live as roots.
 	h.gsPool = groupStatePool{firstChunk: h.presizeBound(groupStateChunkSize)}
+	if h.presizeBudgetTracker() != nil {
+		h.gsPool.firstChunk = presizeFloor // the reset tables' reason above
+	}
 	// intFlatAccs was nil'd by materializeFlatAccums, but be explicit here
 	// for the case where we're called from a test path that bypassed it.
 	h.intFlatAccs = nil

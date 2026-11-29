@@ -30,9 +30,9 @@ func (h *HashAggregate) consumeBatchCompactGroup(b *batch.RecordBatch) {
 	// Pre-reserve key/state capacity. The flat accumulators grow once, after
 	// the lookup loop, to the final group count.
 	batchRows := b.ActiveLen()
-	h.intGroupStates = ensureAppendCap(h.intGroupStates, batchRows)
-	h.compactKeys = ensureAppendCap(h.compactKeys, batchRows)
-	h.keys = ensureAppendCap(h.keys, batchRows)
+	h.intGroupStates = ensureAppendCap(h.intGroupStates, h.appendReserve(len(h.intGroupStates), batchRows))
+	h.compactKeys = ensureAppendCap(h.compactKeys, h.appendReserve(len(h.compactKeys), batchRows))
+	h.keys = ensureAppendCap(h.keys, h.appendReserve(len(h.keys), batchRows))
 
 	// Phase 1: Encode keys, hash lookup, build group index array.
 	var gi []int32
@@ -65,7 +65,7 @@ func (h *HashAggregate) consumeBatchCompactGroup(b *batch.RecordBatch) {
 				keyVals[ki] = b.Columns[idx].GetValueOf(row, false)
 			}
 		}
-		gs := h.gsPool.alloc()
+		gs := h.allocGroupState()
 		gs.ensureExtras().keyValues = keyVals
 		if h.repActive {
 			h.repNoteBoxes(keyVals)
@@ -196,8 +196,8 @@ func (h *HashAggregate) consumeBatchStrGroup(b *batch.RecordBatch) {
 	// Pre-reserve key/state capacity (same rationale as consumeBatchIntGroup);
 	// the flat accumulators grow once after the lookup loop.
 	batchRows := b.ActiveLen()
-	h.strGroupStates = ensureAppendCap(h.strGroupStates, batchRows)
-	h.serializedKeys = ensureAppendCap(h.serializedKeys, batchRows)
+	h.strGroupStates = ensureAppendCap(h.strGroupStates, h.appendReserve(len(h.strGroupStates), batchRows))
+	h.serializedKeys = ensureAppendCap(h.serializedKeys, h.appendReserve(len(h.serializedKeys), batchRows))
 
 	// Phase 1: Hash lookup — build group index array. NULL keys get their
 	// own first-class group slot (strNullGroupIdx) so the typed scatter in
@@ -318,7 +318,7 @@ func (h *HashAggregate) strNullGroupSlot() int32 {
 	if h.strNullGroupIdx >= 0 {
 		return h.strNullGroupIdx
 	}
-	gs := h.gsPool.alloc()
+	gs := h.allocGroupState()
 	gs.ensureExtras().keyValues = []any{nil}
 	h.strNullGroupIdx = int32(len(h.strGroupStates))
 	h.strGroupStates = append(h.strGroupStates, gs)
@@ -365,10 +365,10 @@ func (h *HashAggregate) consumeBatchGenericSoA(b *batch.RecordBatch) {
 	strIdx := h.strGroupIndex
 
 	batchRows := b.ActiveLen()
-	h.strGroupStates = ensureAppendCap(h.strGroupStates, batchRows)
-	h.serializedKeys = ensureAppendCap(h.serializedKeys, batchRows)
+	h.strGroupStates = ensureAppendCap(h.strGroupStates, h.appendReserve(len(h.strGroupStates), batchRows))
+	h.serializedKeys = ensureAppendCap(h.serializedKeys, h.appendReserve(len(h.serializedKeys), batchRows))
 	if !h.deferGenericKeyBoxing {
-		h.keys = ensureAppendCap(h.keys, batchRows)
+		h.keys = ensureAppendCap(h.keys, h.appendReserve(len(h.keys), batchRows))
 	}
 
 	// Phase 1: Serialize keys, hash lookup, build group index array.
@@ -394,7 +394,7 @@ func (h *HashAggregate) consumeBatchGenericSoA(b *batch.RecordBatch) {
 	}
 
 	newGroup := func(row int) {
-		gs := h.gsPool.alloc()
+		gs := h.allocGroupState()
 		if !h.deferGenericKeyBoxing {
 			keyVals := make([]any, len(h.GroupByCols))
 			for ki, idx := range h.groupColIdx {
@@ -422,9 +422,9 @@ func (h *HashAggregate) consumeBatchGenericSoA(b *batch.RecordBatch) {
 		h.keySerCols = buildKeySerCols(h.keySerCols, b, h.groupColIdx, h.groupColTypes)
 		kcols := h.keySerCols
 		if h.genKeyIdx == nil {
-			h.genKeyIdx = newIntHashTable(h.presizeBound(4096))
+			h.genKeyIdx = newIntHashTable(h.lazyIndexCap(aggIntTableBytes))
 		}
-		h.genKeyNext = ensureAppendCap(h.genKeyNext, batchRows)
+		h.genKeyNext = ensureAppendCap(h.genKeyNext, h.appendReserve(len(h.genKeyNext), batchRows))
 
 		newTypedGroup := func(row int, chainHead int32) int32 {
 			newIdx := int32(len(h.strGroupStates))
@@ -573,7 +573,7 @@ func packKeyInt64(b []byte) int64 {
 // construction now that Init no longer hands out a fixed 4096-slot table.
 func (h *HashAggregate) strIndexForRow() *strHashTable {
 	if h.strGroupIndex == nil {
-		h.strGroupIndex = newStrHashTable(h.presizeBound(4096))
+		h.strGroupIndex = newStrHashTable(h.lazyIndexCap(aggStrTableBytes))
 	}
 	return h.strGroupIndex
 }
@@ -587,7 +587,7 @@ func (h *HashAggregate) strIndexForRow() *strHashTable {
 // group on this path stays deferred; out of line so the lookup closure does
 // not grow.
 func (h *HashAggregate) boxFloatMemberKey(b *batch.RecordBatch, row int, groupIdx int32) {
-	gs := h.gsPool.alloc()
+	gs := h.allocGroupState()
 	keyVals := make([]any, len(h.GroupByCols))
 	for ki, idx := range h.groupColIdx {
 		if idx >= 0 {

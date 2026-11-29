@@ -207,9 +207,18 @@ func (h *HashAggregate) reconcileGroupMemory() {
 		return
 	}
 	actual := h.groupMemoryUsage()
+	if actual <= h.trackedGroupMem && h.presizeHeld > 0 {
+		// An admitted presize that left nothing new to charge (its
+		// structures were dropped or smaller than reserved): return it.
+		h.adoptPresizeHeld(0)
+	}
 	if actual > h.trackedGroupMem {
 		delta := actual - h.trackedGroupMem
-		h.Spill.TrackBatch(delta)
+		// An optional presize admitted by admitPresize is already charged
+		// (ordinary reservation, taken before it was allocated): it becomes
+		// part of the tracking charge in place, and only the rest of the
+		// growth is charged here.
+		h.Spill.TrackBatch(h.adoptPresizeHeld(delta))
 		h.trackedGroupMem = actual
 		// Publish the true owned footprint so the SpillManager drift-backstop
 		// (OwnedTotal vs tracker.Used) has a real number; without this the

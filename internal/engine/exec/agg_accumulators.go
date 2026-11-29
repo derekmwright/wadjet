@@ -202,7 +202,16 @@ func (h *HashAggregate) initFlatAccums(b *batch.RecordBatch) {
 		}
 		initCap = est
 	}
-	initCap = h.presizeBound(initCap)
+	initCap = h.boundByGroups(h.presizeBound(initCap))
+	if reg == nil {
+		// Heap-backed arrays are charged at capacity (groupMemoryUsage), so
+		// under a budget they are an optional presize like the index's: up
+		// to a count, a 16-byte sum and the MIN/MAX pair per aggregate per
+		// slot. Off-heap arrays are charged by committed length and start
+		// at 0, so they need no admission.
+		perSlot := int64(len(h.Aggs)) * (8 + 16 + 34)
+		initCap = h.admitPresize(initCap, func(n int) int64 { return int64(n) * perSlot })
+	}
 
 	// Count-array plan: which aggregates need a count[] of their own, and
 	// which can read another aggregate's. See planCountArrays for the
@@ -382,7 +391,7 @@ func (h *HashAggregate) materializeFlatAccums() {
 			if gs == nil {
 				// Deferred state (typed-generic / str paths): reify for
 				// the migration/merge cold path.
-				gs = h.gsPool.alloc()
+				gs = h.allocGroupState()
 				h.strGroupStates[gi] = gs
 			}
 			ext := gs.ensureExtras()
@@ -486,7 +495,7 @@ func (h *HashAggregate) materializeFlatAccums() {
 			// the migration/merge cold path that needs boxed extras. The
 			// single-int key rides along so post-reify readers of
 			// gs.intKey stay correct; composite keys stay in their SoA.
-			gs = h.gsPool.alloc()
+			gs = h.allocGroupState()
 			if h.useIntGroupKey && gi < len(h.intKeys) {
 				gs.intKey = h.intKeys[gi]
 			}

@@ -491,8 +491,16 @@ type HashAggregate struct {
 	// one file per Consume, producing millions of ~4 KB files at SF100 and
 	// making Finalize unable to complete in reasonable time.
 	spillBuffer      []map[string]any
-	spillBufferBytes int64          // tracker bytes attributable to rows in spillBuffer
-	trackedGroupMem  int64          // bytes charged to Spill tracker for group state growth
+	spillBufferBytes int64 // tracker bytes attributable to rows in spillBuffer
+	trackedGroupMem  int64 // bytes charged to Spill tracker for group state growth
+	// presizeHeld is an optional presize's ordinary (refusable) reservation
+	// not yet handed to the tracking charge: taken by admitPresize before the
+	// allocation, adopted by the next reconcileGroupMemory, released by
+	// releasePresizeHeld when the state is dropped first (agg_presize_admit.go).
+	presizeHeld int64
+	// appendGroupBound is sizingGroupBound under a budget (0 otherwise): the
+	// cap appendReserve puts on a batch's speculative key-array growth.
+	appendGroupBound int64
 	outputPos        int            // position in keys for batched Next() output
 	gsPool           groupStatePool // chunk allocator for groupState (reduces GC pressure)
 	// emitSchema caches outputSchema() for the emission phase. It used to be

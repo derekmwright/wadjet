@@ -219,6 +219,7 @@ func (h *HashAggregate) Close() error {
 	// reach them (#1685). Off-heap reservations are returned to the OS here;
 	// heap state is collectable once this returns.
 	h.dropGroupStateLocked()
+	h.releasePresizeHeld()
 	if h.Spill != nil {
 		if h.trackedGroupMem > 0 {
 			h.Spill.ReleaseTracking(h.trackedGroupMem)

@@ -52,7 +52,7 @@ func (h *HashAggregate) processRow(b *batch.RecordBatch, row int) {
 			keyVals[i] = b.Columns[idx].GetValueOf(row, false)
 		}
 	}
-	gs := h.gsPool.alloc()
+	gs := h.allocGroupState()
 	ext := gs.ensureExtras()
 	ext.keyValues = keyVals
 	if h.repActive {
@@ -131,7 +131,7 @@ func (h *HashAggregate) processRowGroupingSets(b *batch.RecordBatch, row int) {
 			}
 			// columns not in set stay nil
 		}
-		gs := h.gsPool.alloc()
+		gs := h.allocGroupState()
 		gs.setID = int32(setIdx)
 		ext := gs.ensureExtras()
 		ext.keyValues = keyVals

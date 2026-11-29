@@ -301,7 +301,7 @@ func (h *HashAggregate) migrateToGenericMap() {
 		intKey := h.intKeys[gi]
 		if gs == nil {
 			// Deferred single-int state: reify for the generic path.
-			gs = h.gsPool.alloc()
+			gs = h.allocGroupState()
 			gs.intKey = intKey
 		}
 		// Lazily construct keyValues for groups that deferred boxing

@@ -798,9 +798,19 @@ func (h *HashAggregate) resolveIndices(b *batch.RecordBatch) error {
 	if intHTInitSize < htInitSize {
 		intHTInitSize = htInitSize
 	}
-	htInitSize = h.presizeBound(htInitSize)
-	intHTInitSize = h.presizeBound(intHTInitSize)
-	h.gsPool.firstChunk = h.presizeBound(groupStateChunkSize)
+	htInitSize = h.boundByGroups(h.presizeBound(htInitSize))
+	intHTInitSize = h.boundByGroups(h.presizeBound(intHTInitSize))
+	h.gsPool.firstChunk = h.boundByGroups(h.presizeBound(groupStateChunkSize))
+	// Under a budget every capacity below is an OPTIONAL presize and goes
+	// through admitPresize at its branch: bounded by the group estimate
+	// above, then reserved refusably before it is allocated (#1706, 1706r,
+	// agg_presize_admit.go). The group-state pool's first chunk is admitted
+	// where it is allocated, on whichever path first needs a state
+	// (allocGroupState). Without a budget nothing here changes.
+	h.appendGroupBound = 0
+	if h.presizeBudgetTracker() != nil {
+		h.appendGroupBound = h.sizingGroupBound()
+	}
 
 	// Group-index LAYOUT, decided here and only here, from the bounds the
 	// sink's owner declared before the first row: an epoch byte cap
@@ -820,14 +830,20 @@ func (h *HashAggregate) resolveIndices(b *batch.RecordBatch) error {
 	// and only subset columns are serialized per set.
 	if len(h.GroupingSets) > 0 {
 		allSimpleAggs = false // prevent SoA fast paths
+		n := htInitSize
+		if h.strGroupIndex == nil || h.strGroupStates == nil {
+			n = h.admitPresize(htInitSize, func(n int) int64 {
+				return aggStrTableBytes(n) + int64(n)*(8+24+16) + preAllocBytes(n)
+			})
+		}
 		if h.strGroupIndex == nil {
-			h.strGroupIndex = newStrHashTable(htInitSize)
+			h.strGroupIndex = newStrHashTable(n)
 		}
 		if h.strGroupStates == nil {
-			h.strGroupStates = make([]*groupState, 0, htInitSize)
-			h.keys = make([][]any, 0, htInitSize)
-			h.serializedKeys = make([]string, 0, htInitSize)
-			h.gsPool.preAlloc(htInitSize)
+			h.strGroupStates = make([]*groupState, 0, n)
+			h.keys = make([][]any, 0, n)
+			h.serializedKeys = make([]string, 0, n)
+			h.gsPool.preAlloc(n)
 		}
 	}
 
@@ -845,18 +861,22 @@ func (h *HashAggregate) resolveIndices(b *batch.RecordBatch) error {
 			// Gated on a real hint — the hint-free default presize (4096, or
 			// up to 64K from InputRowHint) is a guess, and guessing bucketed
 			// would give a small aggregate 256 sub-tables for nothing.
-			if twoLevelToggle.On() && !h.indexBornFlat &&
-				h.GroupNDVHint > 0 && intHTInitSize >= twoLevelConvertAt {
-				h.intTwoLevel = newIntTwoLevelTable(intHTInitSize, h.offheapReg())
+			bucketed := twoLevelToggle.On() && !h.indexBornFlat &&
+				h.GroupNDVHint > 0 && intHTInitSize >= twoLevelConvertAt
+			m := h.admitPresize(intHTInitSize, aggIntTableBytes)
+			if bucketed {
+				h.intTwoLevel = newIntTwoLevelTable(m, h.offheapReg())
 				h.intGroupIndex = nil
 				TwoLevelDirectBuilds.Add(1)
 			} else {
-				h.intGroupIndex = newIntHashTableReg(intHTInitSize, h.offheapReg())
+				h.intGroupIndex = newIntHashTableReg(m, h.offheapReg())
 				h.intTwoLevel = nil
 			}
 			h.intGroupKeyCol = h.groupColIdx[0]
 			if h.intKeys == nil {
-				h.intKeys = memory.Offheap[int64](h.offheapReg(), htInitSize)
+				h.offheapReg()
+				k := h.admitPresize(htInitSize, func(n int) int64 { return h.heapSliceBytes(n, 8) })
+				h.intKeys = memory.Offheap[int64](h.offheapReg(), k)
 				// No gsPool.preAlloc and no []*groupState: state is deferred
 				// entirely to the SoA arrays on this path, and a hint-sized
 				// chunk would be dead weight at exactly the group counts
@@ -893,20 +913,24 @@ func (h *HashAggregate) resolveIndices(b *batch.RecordBatch) error {
 			(len(h.GroupByCols) == 2 || packedKeysToggle.On()) {
 			h.usePackedGroupKey = true
 			h.packedLayout = layout
-			if twoLevelToggle.On() && !h.indexBornFlat &&
-				h.GroupNDVHint > 0 && intHTInitSize >= twoLevelConvertAt {
-				h.packedTwoLevel = newPackedTwoLevelTable(intHTInitSize, h.offheapReg())
+			bucketed := twoLevelToggle.On() && !h.indexBornFlat &&
+				h.GroupNDVHint > 0 && intHTInitSize >= twoLevelConvertAt
+			m := h.admitPresize(intHTInitSize, aggPackedTableBytes)
+			if bucketed {
+				h.packedTwoLevel = newPackedTwoLevelTable(m, h.offheapReg())
 				h.packedIdx = nil
 				TwoLevelDirectBuilds.Add(1)
 			} else {
-				h.packedIdx = newPackedHashTableReg(intHTInitSize, h.offheapReg())
+				h.packedIdx = newPackedHashTableReg(m, h.offheapReg())
 				h.packedTwoLevel = nil
 			}
 			if h.packedKeys == nil {
 				// Key SoA off-heap (no per-group state at all on this path —
 				// 6806c83); no preAlloc for the same dead-weight reason as the
 				// single-int branch.
-				h.packedKeys = memory.Offheap[packedKey](h.offheapReg(), htInitSize)
+				h.offheapReg()
+				k := h.admitPresize(htInitSize, func(n int) int64 { return h.heapSliceBytes(n, 16) })
+				h.packedKeys = memory.Offheap[packedKey](h.offheapReg(), k)
 			}
 			if h.intFlatAccs == nil {
 				if h.numIntGroups > 0 {
@@ -940,10 +964,13 @@ func (h *HashAggregate) resolveIndices(b *batch.RecordBatch) error {
 		}
 		if canCompact && estimatedWidth <= 8 {
 			h.useCompactGroupKey = true
-			h.intGroupIndex = newIntHashTableReg(intHTInitSize, h.offheapReg())
+			h.intGroupIndex = newIntHashTableReg(h.admitPresize(intHTInitSize, aggIntTableBytes), h.offheapReg())
 			if h.intGroupStates == nil {
-				h.intGroupStates = make([]*groupState, 0, htInitSize)
-				h.gsPool.preAlloc(htInitSize)
+				n := h.admitPresize(htInitSize, func(n int) int64 {
+					return int64(n)*8 + preAllocBytes(n)
+				})
+				h.intGroupStates = make([]*groupState, 0, n)
+				h.gsPool.preAlloc(n)
 			}
 			if h.intFlatAccs == nil {
 				if h.numIntGroups > 0 {
@@ -966,12 +993,18 @@ func (h *HashAggregate) resolveIndices(b *batch.RecordBatch) error {
 			if typ == batch.TypeString || typ == batch.TypeBytes {
 				h.useStrGroupKey = true
 				h.strGroupKeyCol = idx
+				n := htInitSize
+				if h.strGroupIndex == nil || h.strGroupStates == nil {
+					n = h.admitPresize(htInitSize, func(n int) int64 {
+						return aggStrTableBytes(n) + int64(n)*(8+16)
+					})
+				}
 				if h.strGroupIndex == nil {
-					h.strGroupIndex = newStrHashTable(htInitSize)
+					h.strGroupIndex = newStrHashTable(n)
 				}
 				if h.strGroupStates == nil {
-					h.strGroupStates = make([]*groupState, 0, htInitSize)
-					h.serializedKeys = make([]string, 0, htInitSize)
+					h.strGroupStates = make([]*groupState, 0, n)
+					h.serializedKeys = make([]string, 0, n)
 					// No gsPool.preAlloc and no h.keys pre-size: this path
 					// defers group state entirely (nil entries in
 					// strGroupStates, keys carried by serializedKeys), so
@@ -1019,14 +1052,20 @@ func (h *HashAggregate) resolveIndices(b *batch.RecordBatch) error {
 				h.deferGenericKeyBoxing = false
 			}
 		}
+		n := htInitSize
+		if h.strGroupIndex == nil || h.strGroupStates == nil {
+			n = h.admitPresize(htInitSize, func(n int) int64 {
+				return aggStrTableBytes(n) + int64(n)*(8+24+16) + preAllocBytes(n)
+			})
+		}
 		if h.strGroupIndex == nil {
-			h.strGroupIndex = newStrHashTable(htInitSize)
+			h.strGroupIndex = newStrHashTable(n)
 		}
 		if h.strGroupStates == nil {
-			h.strGroupStates = make([]*groupState, 0, htInitSize)
-			h.keys = make([][]any, 0, htInitSize)
-			h.serializedKeys = make([]string, 0, htInitSize)
-			h.gsPool.preAlloc(htInitSize)
+			h.strGroupStates = make([]*groupState, 0, n)
+			h.keys = make([][]any, 0, n)
+			h.serializedKeys = make([]string, 0, n)
+			h.gsPool.preAlloc(n)
 		}
 		if h.intFlatAccs == nil {
 			if len(h.strGroupStates) > 0 {

@@ -193,7 +193,7 @@ func (h *HashAggregate) consumeBatchIntGroup(b *batch.RecordBatch) {
 	// NOT touched here — they are grown once, after the loop, to the final
 	// group count (scatterBatchAggs below).
 	batchRows := b.ActiveLen()
-	h.intKeys = ensureAppendCap(h.intKeys, batchRows)
+	h.intKeys = ensureAppendCap(h.intKeys, h.appendReserve(len(h.intKeys), batchRows))
 
 	// Phase 1: Hash lookup — build group index array.
 	// gi[i] maps iteration index i to its group state index, or -1 for null keys.
@@ -615,7 +615,7 @@ func (h *HashAggregate) consumeBatchPackedGroup(b *batch.RecordBatch) {
 	// Pre-reserve key capacity for this batch. The flat accumulators grow
 	// once, after the lookup loop, to the final group count.
 	batchRows := b.ActiveLen()
-	h.packedKeys = ensureAppendCap(h.packedKeys, batchRows)
+	h.packedKeys = ensureAppendCap(h.packedKeys, h.appendReserve(len(h.packedKeys), batchRows))
 
 	// Phase 1: hash lookup — one probe per row.
 	var gi []int32

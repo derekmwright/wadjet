@@ -208,6 +208,27 @@ func (t *Tracker) ForceReserveFor(n int64, p ForcePurpose) {
 	t.bumpPeak(newUsed)
 }
 
+// ConvertToForced re-attributes n bytes this tracker already holds through an
+// ordinary Reserve to the forced census under p, without moving `used`: the
+// bytes were admitted inside the budget and stay charged; from here they are
+// released with ReleaseForced under the same purpose, like any forced charge.
+// An operator that reserved refusably for memory it was about to allocate and
+// whose later accounting runs on the forced route (HashAggregate's optional
+// presize, #1706) hands the reservation over with this, so no window opens in
+// which the bytes are counted twice or not at all.
+func (t *Tracker) ConvertToForced(n int64, p ForcePurpose) {
+	if n <= 0 {
+		return
+	}
+	if p >= numForcePurposes {
+		p = ForceUnattributed
+	}
+	t.forced[p].Add(n)
+	if t.parent != nil {
+		t.parent.ConvertToForced(n, p)
+	}
+}
+
 // ReleaseForced frees n bytes that were charged with ForceReserveFor under p.
 func (t *Tracker) ReleaseForced(n int64, p ForcePurpose) {
 	if n == 0 {

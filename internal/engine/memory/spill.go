@@ -833,6 +833,15 @@ func (sm *SpillManager) TrackBatch(bytes int64) {
 	}
 }
 
+// AdoptReservedAsTracking hands bytes the caller reserved refusably (through
+// Tracker().Reserve) over to the tracking charge, so they are released with
+// ReleaseTracking like every other TrackBatch byte. `used` does not move.
+func (sm *SpillManager) AdoptReservedAsTracking(bytes int64) {
+	if sm.tracker != nil && bytes > 0 {
+		sm.tracker.ConvertToForced(bytes, ForceSpillTracking)
+	}
+}
+
 // ReleaseTracking releases the given amount from the memory tracker after
 // spilling frees memory. Callers must track their own reserved amount and
 // pass the delta. Do NOT use Reset() on shared trackers — it wipes other

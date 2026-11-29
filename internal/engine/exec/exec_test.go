@@ -582,13 +582,24 @@ func TestHashAggregateMergeThenSpillFinalize(t *testing.T) {
 
 	// Push tracker over 80% threshold so next Consume spills.
 	tracker.ForceReserve(90_000)
+	// ...and force the drain on batch 2 (the primary's second Consume). The
+	// pressure alone no longer drains it: the aggregate holds two groups,
+	// and since #1706 (1706r) it no longer presizes a 4096-slot table it has
+	// no evidence it needs, so its own state is a few KB beside 90 KB of
+	// someone else's and the drain-productivity gate (#325) rightly declines
+	// to drain it. What this test is about is merge-after-spill, so it puts
+	// the spill where it needs one (ADR-0027 decision 6): the knob is on
+	// for this one Consume only, so the clone below runs as it always did.
+	prevDrain := ForceAggDrainEvery(1)
 
 	// Feed batch 2 to primary — tracker is now over budget, should be spilled.
 	b2 := batch.FromRows(schema, []map[string]any{
 		{"year": int32(2024), "region": int32(1), "amount": 30.0},
 		{"year": int32(2026), "region": int32(3), "amount": 50.0},
 	})
-	if err := primary.Consume(ctx, b2); err != nil {
+	err = primary.Consume(ctx, b2)
+	ForceAggDrainEvery(prevDrain)
+	if err != nil {
 		t.Fatal(err)
 	}
 
