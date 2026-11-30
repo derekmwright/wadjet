@@ -84,8 +84,11 @@ taskLoop backs off 1 s and the next `Next` sends the pull: 31.0 s measured.
 - Upstream: issue [nats-io/nats.go#2240](https://github.com/nats-io/nats.go/issues/2240)
   (open; filed 2026-11-13 against v1.54.0) and pull request
   [nats-io/nats.go#2241](https://github.com/nats-io/nats.go/pull/2241)
-  (open, not merged, in no release). The pull request adds the missing
-  wake-up signal. Against a forced reproduction (a 50 ms delay inserted
+  (closed 2026-11-30 without merging: the maintainers took a smaller fix of
+  their own, [nats-io/nats.go#2275](https://github.com/nats-io/nats.go/pull/2275),
+  which is open and in no release; it makes `checkPending` skip only while a
+  pull request is still queued, not while it is being published, so the
+  window does not open). Pull request #2241 adds the missing wake-up signal. Against a forced reproduction (a 50 ms delay inserted
   before the store of 0, the real worker, 20 runs per arm) v1.51.0 stalled
   20 of 20 runs and v1.51.0 with the pull request's change backported
   stalled 0 of 20.
@@ -221,7 +224,7 @@ healthy worker holds exactly one pull request per lane). Logs, in order:
   repository, so nothing is logged when that consumer stops delivering it.
 
 **Permanent correction and removal of this limitation.** A released nats.go
-version that contains the fix (#2241 or an equivalent), adopted through a
+version that contains the fix (nats-io/nats.go#2275), adopted through a
 dependency update and validated by the forced-window reproduction (and the
 intake and mTLS tests). Until such a release exists the limitation stands; a
 pinned backport would need its own justification. When the validated fix is

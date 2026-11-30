@@ -1667,7 +1667,7 @@ func (w *Worker) taskLoop(ctx context.Context, consumer jetstream.Consumer, sem 
 	// round-trip amortization is irrelevant against multi-second tasks.
 	//
 	// Known limitation (#857): a lost wake-up in the nats.go pull iterator
-	// (nats-io/nats.go#2240, fix in PR #2241, unreleased) can idle this lane
+	// (nats-io/nats.go#2240, upstream fix in PR #2275, unreleased) can idle this lane
 	// about 31 s with tasks queued, until the missing-heartbeat error below.
 	// See docs/internals/worker-poison-task-delivery-defense.md, "JetStream
 	// intake: the lost wake-up stall".

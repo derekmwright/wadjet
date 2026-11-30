@@ -18,7 +18,7 @@ just points here; this is the full text, verbatim, unchanged.
 
 ### Race-lane exception for the nats.go lost wake-up
 
-Maintainer ruling, 2026-11-22 (issue #857). The worker's JetStream intake can stall about 31 s with tasks queued because of a lost wake-up in the nats.go pull iterator (nats-io/nats.go#2240, fix in PR #2241, unreleased); see [the intake section of the worker delivery document](../internals/worker-poison-task-delivery-defense.md#jetstream-intake-the-lost-wake-up-stall). The intake tests allow 30 s, so a stall fails them. This exception is narrow:
+Maintainer ruling, 2026-11-22 (issue #857). The worker's JetStream intake can stall about 31 s with tasks queued because of a lost wake-up in the nats.go pull iterator (nats-io/nats.go#2240; upstream's fix is PR #2275, unreleased; our PR #2241 was closed in its favour); see [the intake section of the worker delivery document](../internals/worker-poison-task-delivery-defense.md#jetstream-intake-the-lost-wake-up-stall). The intake tests allow 30 s, so a stall fails them. This exception is narrow:
 
 - **No rerun-based waiver.** A clean rerun of a failed intake test is not landing evidence.
 - A red race lane (the gate's HOOK lane) may be excepted only when EVERY condition holds:
