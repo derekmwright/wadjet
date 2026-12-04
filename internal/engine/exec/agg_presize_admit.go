@@ -140,6 +140,13 @@ func (h *HashAggregate) admitPresize(n int, cost func(int) int64) int {
 		return presizeFloor
 	}
 	c := cost(n)
+	if c <= 0 {
+		// Nothing to admit: an off-heap array is charged by its committed
+		// length, which starts at 0 (heapSliceBytes). Reserving 0 bytes on a
+		// tracker already past its budget fails, and that failure would
+		// shrink a capacity that costs nothing and count a refusal of nothing.
+		return n
+	}
 	if err := t.Reserve(c); err != nil {
 		AggPresizeRefusals.Add(1)
 		return presizeFloor
