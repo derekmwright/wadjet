@@ -151,8 +151,17 @@ func TestSlowConsumerIsLoggedWithSubjectAndDroppedCount(t *testing.T) {
 					t.Errorf("limit attribute %q missing (record %v)", k, r)
 				}
 			}
-			// Every message after the first was dropped, in one episode.
-			if dropped, _ := sub.Dropped(); dropped != 4 {
+			// Every message after the first was dropped, in one episode. The
+			// record above is written at the FIRST drop, while the later
+			// messages may still be on their way over the connection, so the
+			// count is read once it has settled, not at that instant.
+			deadline := time.Now().Add(5 * time.Second)
+			dropped, _ := sub.Dropped()
+			for dropped < 4 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+				dropped, _ = sub.Dropped()
+			}
+			if dropped != 4 {
 				t.Errorf("subscription dropped %d, want 4", dropped)
 			}
 			time.Sleep(200 * time.Millisecond)
