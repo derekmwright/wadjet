@@ -1460,8 +1460,12 @@ grows on demand and the per-insert growth checks are unchanged. Gates:
 `exec.TestABooleanKeysPresizeIsItsDomainOnEveryWorkerCount`,
 `exec.TestAnOptionalPresizeIsRefusedNotForced`,
 `exec.TestAnAdmittedPresizeIsChargedOnceAndReleasedExactly`,
-`exec.TestAPresizeBoundSizesAndNeverLimits`. The two aggregates of the #852
-cell now hold 673 bytes each on 1, 2, 4 and 24 scan workers, and the cell
+`exec.TestAPresizeBoundSizesAndNeverLimits`,
+`exec.TestAPresizeBoundHoldsUnderSkewMergeAndCancellation`,
+`exec.TestAZeroCostPresizeIsNeitherRefusedNorShrunk`. Each sink of the two
+aggregates of the #852 cell now holds 661 to 677 bytes on 1, 2, 4 and 24 scan
+workers (the pool held 1,346, 1,346, 1,342 and 677 forced bytes at the
+build's first chunk), and the cell
 answers PostgreSQL's 29 on every count; its one-worker allowance is gone.
 
 What stays on the forced route: the 16-slot floor structures; a string
@@ -1469,25 +1473,46 @@ index's first 8 KiB key-arena chunk, which holds the first key and does not
 scale with any estimate; a batch's key-array growth when there is no group
 estimate (every active row, as before); and all growth. Without a budget
 nothing changes. At the detected default budget the ceiling does not bind,
-so only an NDV hint or a boolean key moves a presize. TPC-H SF0.01, first
-charge per aggregate (all sinks), one scan worker: Q01's 6 groups 1,163,680
-→ 2,368 bytes, Q15's 100 groups 264,544 → 6,496, every other aggregate's
-capacities and charge unchanged; at 24 workers also Q18, whose partitions
-presize to their share of the NDV hint rather than of the input estimate
-(32,768-byte instead of 65,536-byte indexes, 1,663,224 → 876,720 bytes for
-14,979 groups either way). The aggregates TPC-H gives no group estimate
-(Q03, Q04, Q05, Q10, Q12, Q13, …) keep their presize. This does not make a statement's
+so only an NDV hint or a boolean key moves a presize. A presize that costs
+nothing (an off-heap array, charged by committed length) is not reserved at
+all. TPC-H SF1 at a 64 MiB budget, first charge per aggregate (the first
+reconcile, all sinks together): with one scan worker Q01's 6 groups
+6,817,280 → 2,368 bytes, Q15 (NDV hint 9,982) 2,153,336 → 318,328, Q18's
+first GROUP BY (NDV hint 1,505,892) 67,514,104 → 8,793,848 (the budget/8
+ceiling binds), every other aggregate within a few KB; with 24 also Q07,
+Q08, Q09 and Q13, whose partitions' presizes the budget refused (8, 1, 30
+and 6 refusals: those partitions started at 16 slots, Q07's four from
+1,835,232 to 7,400 bytes together). The aggregates TPC-H gives no group
+estimate (Q03, Q04, Q05, Q10, Q12, …) keep their presize. This does not make a statement's
 outcome independent of the worker count in general: clones still hold their
 real state at once, and their releases are still ordered by the scheduler.
 
 `coordinator.TestF1AKeylessJoinAsksForWhatItNeeds/480`'s control, traced the
-same way at this change's base: the 24 DISTINCT clones' charges are real group
-state (about 200 groups each, 55–75 KB, 1.5 MB together), identical between a
-run that refuses and one that answers; what differs is how many of them have
-closed when the join's first arrival reserves (0–6 of 24 in refusing runs,
-21–23 in answering ones). That is the release-order class the 2026-11-22
-amendment left open; this entry changes neither it nor the pin. Measured
-alone, 60 fresh processes per binary at GOMAXPROCS 1, 2, 4 and the default
-refused every run at the base and at this change; with one scan worker it
-answers PostgreSQL's 3 at both (5 of 5 each), as the 2026-11-23 entry
-records.
+same way alone (one test per process, `WADJET_SCAN_WORKERS` 1, 2, 4 and 24,
+four processes each, at this change and at its base acb0c9e8). The DISTINCT
+over `typemx` is a partitioned GROUP BY here (NDV hint 4,838, divisor = the
+worker count), not a `GroupByAll` sink, and the outcome is decided by how much
+of it is still live when the join's first build arrival reserves:
+
+- one worker: one sink holding 336,340 bytes (287,188 at this change), the
+  join spills partitions until it can reserve, and the statement answers
+  PostgreSQL's 3 — 4 of 4 at both, which fails the pinned refusal;
+- two workers: both partitions live (about 750 KB), refused 4 of 4 at both;
+- four workers: refused exactly when the primary partition whole-state
+  drained during consumption (1 of 4 at the base, 2 of 4 here). A partition
+  that emits from spill makes the emission serial
+  (`parallelEmitEligible`), so every adopted partition (about 300 KB each)
+  stays live until after the join builds; without a drain the emission is
+  parallel, each adopted partition closes when emitted, and the join's first
+  arrival met one live partition and answered (3 of 4 at the base, 2 of 4
+  here);
+- twenty-four workers: 15 to 20 of the 24 partitions still live (0.9 to 1.3
+  MB), refused 4 of 4 at both, and once in the frozen reproducer order at
+  the base (refused, 20 live).
+
+The per-partition capacities are equal between refusing and answering runs at
+the same worker count, and the hints and routes are equal, so neither a pool
+nor the plan decides it: the worker count and the order of drains and
+releases do. That is the release-order class the 2026-11-22 amendment left
+open; this entry changes neither it nor the pin, which therefore does not
+hold with one scan worker, nor in every run with four.
