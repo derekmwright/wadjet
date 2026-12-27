@@ -38,13 +38,11 @@ type DynamicFilterEmit struct {
 	// cannot be told the count in its own spec. Workers ignore it since
 	// #1716: discovery counts objects, not accepted executions.
 	StagePartials int `json:"stage_partials,omitempty"`
-	// PartialPrefix is the exact S3 prefix the worker must upload this
-	// filter's partials under, stamped by the coordinator alongside
-	// StagePartials. The coordinator stamps the SAME value into consumer
-	// DynamicFilterSpec.PartialPrefix, making it the single source of
-	// truth for the partial key layout — the worker never reconstructs it.
-	// Empty (legacy coordinator) ⇒ the worker falls back to the historical
-	// queries/<task.QueryID>/dynfilter/<stageID>/ construction.
+	// PartialPrefix was the S3 prefix the worker uploaded this filter's
+	// partials under, so a consumer could list it. Workers ignore it since
+	// #1716 and write under queries/<task.QueryID>/dynfilter/<stageID>/
+	// x=<execution>/; the coordinator reads partials by the refs in accepted
+	// results.
 	PartialPrefix string `json:"partial_prefix,omitempty"`
 	// GuardConsumes (guarded re-emit): FilterIDs of the emitting stage's
 	// own attach-mode consumes whose blooms must retro-filter this emit's

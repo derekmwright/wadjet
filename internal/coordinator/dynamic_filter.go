@@ -326,12 +326,9 @@ func mergedDynamicFilterKey(queryID, stageID, filterID string) string {
 }
 
 // dynamicFilterPartialPrefix is the S3 prefix under which an emitter stage's
-// per-task partial artifacts land — the single source of truth for the
-// layout. The coordinator stamps it into BOTH sides: the emit specs
-// (DynamicFilterEmit.PartialPrefix — workers upload verbatim, no
-// reconstruction) and the deferred consume specs
-// (DynamicFilterSpec.PartialPrefix — consumers list it), so the two agree by
-// construction. The value intentionally equals the historical worker-side
+// per-task partial artifacts land. It is still stamped on emit specs, but
+// nothing reads it while discovery is off (dfIncrementalPartials). The value
+// equals the historical worker-side
 // construction (queries/<stage-scoped task QueryID>/dynfilter/<stageID>/,
 // where dispatchScanFilterStage rebases task QueryIDs to
 // "st-<stageID>-<queryID>") so legacy workers that fall back to

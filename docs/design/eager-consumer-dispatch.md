@@ -187,6 +187,10 @@ eager dispatch stands:
 
 ## 5. Attempt fencing and the consumed-file-set
 
+**Superseded in part (#1716, 2026-12-27):** row sets are NOT identical across
+attempts for every task, so the overwrite described here could mix two runs.
+Each execution now writes names it owns and no key is overwritten.
+
 The one genuinely new correctness surface (named by §3C when it defined
 this bridge).
 

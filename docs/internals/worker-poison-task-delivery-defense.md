@@ -44,7 +44,7 @@ non-convergence error) produces an actionable query error on its own.
 Known imprecision, accepted: a healthy-but-slow task redelivered at
 AckWait expiry while its first worker is still running also matches
 "record present" — it executes degraded, which is wasteful but safe
-(task outputs are TaskID-idempotent, and degradation changes scheduling
+(each execution owns its output names, and degradation changes scheduling
 and spill, never results).
 
 WADJET_POISON_DEFENSE=0 disables the whole mechanism.

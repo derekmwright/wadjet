@@ -130,8 +130,8 @@ the primary probe in `buildJoinFragment`:
 - **Streaming exchange / durability.** The elided link has no file: no
   adoption, no peer serving, no eager-upload insurance bytes. Consumers of
   the fused output read it exactly as they read C's output before.
-- **Retries** re-run both joins in one task — idempotent same-key
-  overwrites, unchanged failure classification.
+- **Retries** re-run both joins in one task — execution-owned
+  output names (#1716), unchanged failure classification.
 - **Locality placement** hints now point at the chain's upstream inputs
   (P's probe/build partitions), which is where the bytes actually are.
   Peer-location annotation walks chained build files via `Operators[]`.

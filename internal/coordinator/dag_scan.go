@@ -450,8 +450,9 @@ func (c *Coordinator) dispatchScanFilterStage(
 					AtOutput:      e.AtOutput,
 					GuardConsumes: append([]string(nil), e.GuardConsumes...),
 					// Count-in-key completeness target + upload prefix for
-					// incremental partial publication: attach-on-arrival
-					// consumers listing the prefix learn from any one
+					// incremental partial publication, which is off since
+					// #1716 (dfIncrementalPartials) and ignored by workers.
+					// As designed: attach-on-arrival consumers listing the prefix learn from any one
 					// ".of<N>" partial how many the stage will produce.
 					// StagePartials must equal the expectedTasks the
 					// coordinator's own mergeCompleteBuildStats enforces

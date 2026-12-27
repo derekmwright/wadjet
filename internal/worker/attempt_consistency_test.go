@@ -605,8 +605,9 @@ func (s *acWriteOnce) Put(ctx context.Context, bucket, key string, r io.Reader, 
 }
 
 // TestAttemptConsistency_ExecutionsOwnTheirNames: whatever a task writes, a
-// second execution of it writes elsewhere. The execution is taken from the
-// names, so a producer that builds a key without its prefix fails here.
+// second execution of it writes elsewhere. Covers the three stage-output sinks,
+// uploaded synchronously and in the background; the pipeline-task writers take
+// the same prefix but are not run here.
 func TestAttemptConsistency_ExecutionsOwnTheirNames(t *testing.T) {
 	stage := func(ops ...distributed.OpSpec) distributed.Task {
 		return distributed.Task{Type: distributed.TaskTypeStage, Operators: ops}
@@ -621,33 +622,42 @@ func TestAttemptConsistency_ExecutionsOwnTheirNames(t *testing.T) {
 		{"shuffle_task", distributed.Task{Type: distributed.TaskTypeShuffle, ShuffleKeys: []string{"key"}, NumPartitions: acParts,
 			Files: []string{acInputKey("in")}}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := &acWriteOnce{Store: newTestStore(t, acBucket), puts: map[string]int{}}
-			acPutInput(t, store, "in", acKeyA)
-			w := acWorker(t, store, nil, false)
-			tc.task.ID, tc.task.QueryID, tc.task.StageID = "producer-0", "st-s-"+acQuery, "s"
-			tc.task.DataBucket, tc.task.ResultBucket, tc.task.ResultPrefix = acBucket, acBucket, "queries/"+acQuery+"/s/"
-			seen := map[string]bool{}
-			for i := 0; i < 2; i++ {
-				res := w.Execute(context.Background(), tc.task, "w")
-				if !res.Success || len(res.ResultFiles) == 0 {
-					t.Fatalf("execution %d: %v files, error %q", i+1, len(res.ResultFiles), res.Error)
+		for _, async := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/async=%v", tc.name, async), func(t *testing.T) {
+				store := &acWriteOnce{Store: newTestStore(t, acBucket), puts: map[string]int{}}
+				acPutInput(t, store, "in", acKeyA)
+				w := acWorker(t, store, nil, async)
+				if async {
+					w.uploads = newUploadManager(store, nil, nil)
+					tc.task.AsyncUpload = true
 				}
-				owner := ""
-				for _, f := range res.ResultFiles {
-					rest, ok := strings.CutPrefix(f, tc.task.ResultPrefix+"x=")
-					ex, _, cut := strings.Cut(rest, "/")
-					if !ok || !cut || ex == "" || (owner != "" && ex != owner) {
-						t.Fatalf("%s is not under one execution's prefix (%q)", f, owner)
+				tc.task.ID, tc.task.QueryID, tc.task.StageID = "producer-0", "st-s-"+acQuery, "s"
+				tc.task.DataBucket, tc.task.ResultBucket, tc.task.ResultPrefix = acBucket, acBucket, "queries/"+acQuery+"/s/"
+				seen := map[string]bool{}
+				for i := 0; i < 2; i++ {
+					res := w.Execute(context.Background(), tc.task, "w")
+					if !res.Success || len(res.ResultFiles) == 0 {
+						t.Fatalf("execution %d: %v files, error %q", i+1, len(res.ResultFiles), res.Error)
 					}
-					owner = ex
+					owner := ""
+					for _, f := range res.ResultFiles {
+						rest, ok := strings.CutPrefix(f, tc.task.ResultPrefix+"x=")
+						ex, _, cut := strings.Cut(rest, "/")
+						if !ok || !cut || ex == "" || (owner != "" && ex != owner) {
+							t.Fatalf("%s is not under one execution's prefix (%q)", f, owner)
+						}
+						owner = ex
+					}
+					if seen[owner] {
+						t.Fatalf("two executions share the prefix %q", owner)
+					}
+					seen[owner] = true
+					if async && len(res.UploadPendingKeys) != len(res.ResultFiles) {
+						t.Fatalf("construction: %d of %d files uploaded in the background", len(res.UploadPendingKeys), len(res.ResultFiles))
+					}
 				}
-				if seen[owner] {
-					t.Fatalf("two executions share the prefix %q", owner)
-				}
-				seen[owner] = true
-			}
-		})
+			})
+		}
 	}
 }
 

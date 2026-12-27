@@ -314,5 +314,12 @@ consumer can sniff and decode, including mid-stream.
   duplicated-rows defect the fields exist to stop. No deployment exists to
   migrate; coordinator and workers deploy together.
 
+  **Execution-owned output names are the fifth entry** (#1716, 2026-12-27).
+  The worker adds the `x=<execution>/` segment, so the containment holds only
+  once EVERY worker is upgraded: two executions of one task that both land on
+  older workers still share names and can still be mixed, silently. The
+  coordinator does not yet refuse a result whose names carry no execution.
+  Same rule: coordinator and workers deploy together.
+
 References: `docs/design/peer-wire-compression.md`,
 `docs/design/exchange-streaming-consumption.md`.

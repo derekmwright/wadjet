@@ -42,7 +42,7 @@ Every clause is checkable on this tip:
 | distributed SQL, columnar, OLAP, query engine | `internal/planner/`, `internal/engine/`, `internal/coordinator/`, `internal/worker/` |
 | vectorized | 2048-row batches, selection vectors, typed kernels ([ADR-0002](../adr/0002-push-based-vectorized-execution.md)) |
 | embed it in a Go application | the `wadjet/` package (`wadjet.Open`, `DB.Query`), with the README's snippet compiled as an example in `wadjet/example_readme_test.go`. Caveat, stated in the README: `Config` is typed in terms of `internal/` packages, so out-of-tree embedding does not compile yet ([#805](https://github.com/derekmwright/wadjet/issues/805)) |
-| fault-tolerant query cluster with durable S3 exchange | every stage's output materializes to the object store and task retries are idempotent overwrites; a producer lost before its durable copy lands costs a one-shot whole-QUERY re-execution ([ADR-0004](../adr/0004-stage-dag-with-streaming-exchange.md) §Decision item 2, §Consequences) |
+| fault-tolerant query cluster with durable S3 exchange | every stage's output materializes to the object store and a retried task never overwrites or mixes with an earlier run; a producer lost before its durable copy lands costs a one-shot whole-QUERY re-execution ([ADR-0004](../adr/0004-stage-dag-with-streaming-exchange.md) §Decision item 2, §Consequences) |
 | Parquet | `internal/storage/parquet/` (own reader/writer) |
 | Apache Iceberg | `internal/iceberg/` — metadata read; registration is a Go API and writes are not supported |
 | S3-compatible object storage | `internal/storage/objstore/` (MinIO/S3/R2, plus file, memory and HTTP stores) |
