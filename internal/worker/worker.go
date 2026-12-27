@@ -1662,7 +1662,7 @@ func (w *Worker) taskLoop(ctx context.Context, consumer jetstream.Consumer, sem 
 	// PullMaxMessages(1): at most one message is buffered client-side
 	// beyond the ones being executed, so a slot-starved worker holds at
 	// most one delivery aging toward AckWait (redelivery of that one is
-	// dedup-safe: task outputs are TaskID-idempotent and the coordinator's
+	// dedup-safe: each execution owns its output names and the coordinator's
 	// taskRetrier ignores duplicate terminal results). The old batch-fetch
 	// round-trip amortization is irrelevant against multi-second tasks.
 	//
@@ -1828,8 +1828,8 @@ func (w *Worker) handleTask(ctx context.Context, msg jetstream.Msg) {
 	// Redelivery is always an anomaly worth seeing: either a prior
 	// delivery was lost before any worker logged it (the Q08 AckWait
 	// stall class) or a prior attempt ran past AckWait without progress.
-	// Execution stays safe either way — task outputs are
-	// TaskID-idempotent and the coordinator ignores duplicate terminal
+	// Execution stays safe either way — each execution
+	// owns its output names and the coordinator ignores duplicate terminal
 	// results — but the event must not be silent.
 	delivery := uint64(1)
 	if meta, mErr := msg.Metadata(); mErr == nil {

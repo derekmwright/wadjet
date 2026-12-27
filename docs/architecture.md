@@ -466,8 +466,9 @@ A distributed query is a **DAG of stages** that workers run as **fragments**
 store** under `queries/<id>/…` and the next stage reads it back; the terminal
 `gather` streams the result to the coordinator. That is exchange spooling — the
 model Trino calls fault-tolerant execution — and not a classic streaming
-exchange between concurrently running stages: task retries are idempotent
-overwrites of the same keys once a stage's output is durable. The granularity
+exchange between concurrently running stages: a retried
+task writes under names its execution owns, and consumers read only the
+accepted execution's names. The granularity
 is coarser than it looks while the streaming overlay is on, though: a producer
 that dies before its durable copy has landed costs a **one-shot whole-query
 re-execution with streaming disabled**, not a task retry

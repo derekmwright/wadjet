@@ -41,10 +41,10 @@ type Task struct {
 	Type      TaskType `json:"type"`
 	ClusterID string   `json:"cluster_id,omitempty"` // target cluster for routing
 	TableName string   `json:"table_name,omitempty"`
-	// Attempt is the 1-based execution attempt for this task ID. Stage
-	// inputs are durable S3 files and outputs are overwrite-safe (same
-	// TaskID → same key), so the coordinator re-dispatches failed tasks
-	// with the same ID and a bumped Attempt (coordinator.taskRetrier).
+	// Attempt is the 1-based execution attempt for this task ID. The
+	// coordinator re-dispatches failed tasks with the same ID and a bumped
+	// Attempt (coordinator.taskRetrier). It does not identify an execution:
+	// a redelivery repeats it. Outputs are named by ExecutionID (#1716).
 	// 0 means unset (pre-retry senders); treat as attempt 1.
 	Attempt int `json:"attempt,omitempty"`
 	// PGCategories is PostgreSQL's numeric category (expr.PGCategory) of the

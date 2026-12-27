@@ -79,6 +79,13 @@ func newExecutionID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// executionPrefix is the object prefix one execution owns under prefix. The
+// "x=" segment sits before any "partition=NNNN" segment, which is what the
+// partition parsers look for.
+func executionPrefix(prefix, executionID string) string {
+	return prefix + "x=" + executionID + "/"
+}
+
 func newGatherReplySink(nc *nats.Conn, subject, workerID string, task distributed.Task, schema []parquet.Column) *gatherReplySink {
 	return &gatherReplySink{
 		nc:          nc,

@@ -24,7 +24,7 @@ import (
 // If the recorded degraded attempt also died, quarantine: fail with task/memory
 // diagnosis and Term the message so redelivery stops.
 // AckWait can misclassify a healthy slow task; degraded duplicate execution is
-// safe because TaskID outputs are idempotent and scheduling/spill preserve rows.
+// safe because each execution owns its output names and scheduling/spill preserve rows.
 // WADJET_POISON_DEFENSE=0 disables this mechanism.
 // See docs/internals/worker-poison-task-delivery-defense.md for the design.
 

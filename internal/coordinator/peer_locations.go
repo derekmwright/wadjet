@@ -75,8 +75,9 @@ func newPeerFileRegistry() *peerFileRegistry {
 }
 
 // Record notes that workerID produced the given result files and holds them
-// on local disk. Retried tasks record the winning attempt's worker — the
-// notification that carried the files is the one whose worker wrote them.
+// on local disk. The notification that carried the files is the one whose worker
+// wrote them. This runs before the retrier accepts or rejects the result, so
+// a rejected execution's files are recorded too, under its own names (#1716).
 func (r *peerFileRegistry) Record(files []string, workerID string) {
 	if r == nil || workerID == "" || len(files) == 0 {
 		return

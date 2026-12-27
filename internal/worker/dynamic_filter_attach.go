@@ -144,7 +144,7 @@ func (e *Executor) pollDeferredBloom(spec distributed.DynamicFilterSpec) *pendin
 			// coverage — a union missing any task's keys falsely rejects
 			// rows, so partial coverage never filters (mirrors the
 			// coordinator's completeness gate).
-			if spec.PartialPrefix != "" {
+			if e.dfDiscoverPartials && spec.PartialPrefix != "" {
 				if e.tryUnionPartials(ctx, spec, acc) {
 					if acc.bloom == nil {
 						// Complete but every partial was empty: the emitter

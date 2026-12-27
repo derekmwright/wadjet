@@ -680,7 +680,7 @@ func (c *Coordinator) noteTaskResult(r distributed.ResultNotification) {
 	c.scheduler.TaskDone(r.TaskID)
 	// Streaming exchange: the worker that reported these files wrote them
 	// and adopted them into its local stage cache — record it as the peer
-	// to fetch them from. Retries record the winning attempt's worker.
+	// to fetch them from. This runs before acceptance (open on #1716).
 	if c.peerFiles != nil && r.Success {
 		c.peerFiles.Record(r.ResultFiles, r.WorkerID)
 		c.peerFiles.RecordPending(r.UploadPendingKeys)

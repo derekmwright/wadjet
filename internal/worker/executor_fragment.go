@@ -520,7 +520,6 @@ func (e *Executor) executeFragment(ctx context.Context, task distributed.Task, r
 		sink = &emitCapturingSink{inner: sink, ops: sinkEmitOps}
 	}
 	allEmitOps := append(append([]*exec.DynamicFilterEmitOp(nil), emitOps...), sinkEmitOps...)
-	allEmitSpecs := append(append([]distributed.DynamicFilterEmit(nil), sourceSpec.DynamicFilterEmits...), sinkSpec.DynamicFilterEmits...)
 
 	// Row-level dynamic-filter consume: the source already applies specs at
 	// row-group granularity (buildFragmentSource); uniform-key filters (join
@@ -540,7 +539,7 @@ func (e *Executor) executeFragment(ctx context.Context, task distributed.Task, r
 		if err := e.runFragmentLinear(ctx, task, src, ops, sink, result); err != nil {
 			return err
 		}
-		return e.finalizeDynamicFilterEmits(ctx, task, allEmitOps, allEmitSpecs, result)
+		return e.finalizeDynamicFilterEmits(ctx, task, allEmitOps, result)
 	}
 
 	// One or more pipeline-breakers — split middle into N+1 unary segments
@@ -553,7 +552,7 @@ func (e *Executor) executeFragment(ctx context.Context, task distributed.Task, r
 	if err := e.runFragmentWithBreakers(ctx, task, src, middle, breakerIdxs, sink, result, emitOps); err != nil {
 		return err
 	}
-	return e.finalizeDynamicFilterEmits(ctx, task, allEmitOps, allEmitSpecs, result)
+	return e.finalizeDynamicFilterEmits(ctx, task, allEmitOps, result)
 }
 
 // emitCapturingSink decorates a fragmentSink with output-side dynamic-filter

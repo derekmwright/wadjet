@@ -115,7 +115,6 @@ func (e *Executor) finalizeDynamicFilterEmits(
 	ctx context.Context,
 	task distributed.Task,
 	emitOps []*exec.DynamicFilterEmitOp,
-	specs []distributed.DynamicFilterEmit,
 	result *distributed.ResultNotification,
 ) error {
 	if len(emitOps) == 0 {
@@ -128,15 +127,6 @@ func (e *Executor) finalizeDynamicFilterEmits(
 			"task_id", task.ID, "filters", len(emitOps))
 		return nil
 	}
-	// Index spec by FilterID to attach the KeyColumn label to the ref. ops
-	// and specs are 1:1 by construction (buildDynamicFilterEmitOps preserves
-	// order), so we could rely on positional matching; the FilterID lookup
-	// keeps the code robust if that invariant ever changes.
-	specByID := make(map[string]distributed.DynamicFilterEmit, len(specs))
-	for _, s := range specs {
-		specByID[s.FilterID] = s
-	}
-
 	for _, op := range emitOps {
 		// Guarded re-emit: settle outstanding guards and retro-filter the
 		// buffered head rows before snapshotting. The wait runs until the
@@ -154,7 +144,6 @@ func (e *Executor) finalizeDynamicFilterEmits(
 				"guard_wait_ms", time.Since(waitStart).Milliseconds())
 		}
 		snap := op.Snapshot()
-		spec := specByID[snap.FilterID]
 
 		// A partial that saw rows but never resolved its key column is
 		// POISON: it is missing keys that exist in the stream, and a bloom
@@ -183,19 +172,18 @@ func (e *Executor) finalizeDynamicFilterEmits(
 				"task_id", task.ID, "filter_id", snap.FilterID, "error", err)
 			continue
 		}
-		// Count-in-key: when the coordinator stamped the stage's partial
-		// count, the key carries it (".of<N>") so an attach-on-arrival
-		// consumer listing the prefix learns the completeness target from
-		// any single partial. The prefix comes verbatim from the spec (the
-		// coordinator stamps the same value into the consumer side — single
-		// source of truth for the layout). Task retries reuse the task ID →
-		// same key, idempotent overwrite, so the count never double-counts.
-		key := fmt.Sprintf("queries/%s/dynfilter/%s/%s-%s.wdf",
-			task.QueryID, task.StageID, task.ID, snap.FilterID)
-		if spec.PartialPrefix != "" && spec.StagePartials > 0 {
-			key = fmt.Sprintf("%s%s-%s.of%d.wdf",
-				spec.PartialPrefix, task.ID, snap.FilterID, spec.StagePartials)
-		}
+		// Named by execution, like every other output (#1716). The name
+		// deliberately carries no ".of<N>" count, even when the coordinator
+		// stamped one: a consumer that discovers partials by listing counts
+		// OBJECTS, so two executions of one task would complete the count
+		// while another task's keys are missing, and the filter would then
+		// drop live rows. Without the count no listing consumer, including
+		// one dispatched by an older coordinator, can match this name. The
+		// merged filter, built from the accepted results' refs, is the only
+		// way this partial is read.
+		key := fmt.Sprintf("%s%s-%s.wdf",
+			executionPrefix(fmt.Sprintf("queries/%s/dynfilter/%s/", task.QueryID, task.StageID), task.ExecutionID),
+			task.ID, snap.FilterID)
 		e.logger.Debug("dynamic_filter_emit: uploading partial", "task_id", task.ID,
 			"filter_id", snap.FilterID, "rows", snap.RowCount,
 			"bloom_words", len(snap.Bloom), "saw_key", snap.KeyColumn)

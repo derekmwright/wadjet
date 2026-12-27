@@ -92,8 +92,9 @@ complete until every producer task finishes.
 re-dispatch to a scheduler-chosen (usually different) worker, EstimatedBytes
 doubled per attempt. **A retry is a verbatim re-send of the task spec**, whose
 inputs are durable deterministic S3 keys (`Task.InputFiles/BuildFiles`,
-`distributed/messages.go:104,116`); outputs are overwrite-safe (same TaskID →
-same key). Nothing downstream ever references the producing worker's identity
+`distributed/messages.go:104,116`); outputs were overwrite-safe by
+assumption (same TaskID → same key), which #1716 disproved for tasks whose
+output can differ between runs; each execution now writes names it owns. Nothing downstream ever references the producing worker's identity
 — `ResultNotification.WorkerID` is liveness/logging only. **There is no
 stage-rerun or query-rerun machinery; only task-level retry**, and the retrier
 is deliberately failure-class-agnostic. Retry is disabled for gather-fused

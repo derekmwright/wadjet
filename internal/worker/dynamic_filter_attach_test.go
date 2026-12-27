@@ -204,6 +204,40 @@ func TestParsePartialCount(t *testing.T) {
 	}
 }
 
+// A spec from an older coordinator still names a partial prefix. A rejected
+// execution of t1 and an accepted t2, both written by older workers, complete
+// the ".of2" count without t1's accepted keys (#1716). The consumer must wait
+// for the merged key instead.
+func TestPollDeferredBloomIgnoresAnOlderCoordinatorsPrefix(t *testing.T) {
+	store := objstore.NewMemStore()
+	if err := store.MakeBucket(context.Background(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	e := &Executor{store: store, logger: slog.Default()}
+	spec := distributed.DynamicFilterSpec{
+		FilterID: "f1", BloomBucket: "b", Deferred: true,
+		BloomKey:      "queries/q/dynfilter-merged/scan-1/f1.wdf",
+		PartialPrefix: "queries/st-scan-1-q/dynfilter/scan-1/",
+	}
+	stageArtifact(t, store, "b", spec.PartialPrefix+"t1-f1.of2.wdf", 10) // rejected
+	stageArtifact(t, store, "b", spec.PartialPrefix+"t2-f1.of2.wdf", 20)
+	p := e.pollDeferredBloom(spec)
+	select {
+	case <-p.done:
+		t.Fatalf("filter activated from %q by listing partials", p.source)
+	case <-time.After(3 * deferredBloomPollInterval):
+	}
+	stageArtifact(t, store, "b", spec.BloomKey, 11, 20)
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("merged key never resolved")
+	}
+	if !p.ok || p.source != "merged" {
+		t.Fatalf("ok=%v source=%q, want the merged filter", p.ok, p.source)
+	}
+}
+
 // Incremental partial publication: the poll resolves via the consumer-side
 // union the moment the LAST ".of<N>" partial lands — no merged key needed —
 // and never before full coverage (an incomplete union falsely rejects rows).
@@ -212,7 +246,7 @@ func TestPollDeferredBloomIncrementalPartials(t *testing.T) {
 	if err := store.MakeBucket(context.Background(), "b"); err != nil {
 		t.Fatal(err)
 	}
-	e := &Executor{store: store, logger: slog.Default()}
+	e := &Executor{store: store, logger: slog.Default(), dfDiscoverPartials: true}
 	spec := distributed.DynamicFilterSpec{
 		FilterID: "f1", BloomBucket: "b",
 		BloomKey:      "queries/q/dynfilter-merged/scan-1/f1.wdf",
@@ -262,7 +296,7 @@ func TestPollDeferredBloomMergedSupersedesPartials(t *testing.T) {
 	if err := store.MakeBucket(context.Background(), "b"); err != nil {
 		t.Fatal(err)
 	}
-	e := &Executor{store: store, logger: slog.Default()}
+	e := &Executor{store: store, logger: slog.Default(), dfDiscoverPartials: true}
 	spec := distributed.DynamicFilterSpec{
 		FilterID: "f1", BloomBucket: "b",
 		BloomKey:      "queries/q/dynfilter-merged/scan-1/f1.wdf",
@@ -290,7 +324,7 @@ func TestPollDeferredBloomPartialSizeMismatchNeverActivates(t *testing.T) {
 	if err := store.MakeBucket(context.Background(), "b"); err != nil {
 		t.Fatal(err)
 	}
-	e := &Executor{store: store, logger: slog.Default()}
+	e := &Executor{store: store, logger: slog.Default(), dfDiscoverPartials: true}
 	spec := distributed.DynamicFilterSpec{
 		FilterID: "f1", BloomBucket: "b",
 		BloomKey:      "queries/q/dynfilter-merged/scan-1/f1.wdf",
@@ -312,77 +346,52 @@ func TestPollDeferredBloomPartialSizeMismatchNeverActivates(t *testing.T) {
 	}
 }
 
-// Emit-side count-in-key: a stamped StagePartials + PartialPrefix names the
-// partial "<PartialPrefix><taskID>-<filterID>.of<N>.wdf" — the prefix is
-// used VERBATIM (the coordinator stamps the same value into consumer specs,
-// so emit and consume agree by construction) — and the shape round-trips
-// through parsePartialCount.
-func TestFinalizeDynamicFilterEmitsCountInKey(t *testing.T) {
+// A partial is named by the execution that wrote it, and no listing consumer
+// can count it (#1716). Discovery counts objects: with the coordinator's
+// ".of<N>" stamp on an execution-owned name, one task that ran twice would
+// complete a two-task count and the filter would drop the other task's rows.
+// The stamped specs here are what an older coordinator still sends.
+func TestFinalizeDynamicFilterEmitsIsOwnedByItsExecution(t *testing.T) {
+	ctx := context.Background()
 	store := objstore.NewMemStore()
-	if err := store.MakeBucket(context.Background(), "b"); err != nil {
+	if err := store.MakeBucket(ctx, "b"); err != nil {
 		t.Fatal(err)
 	}
 	e := &Executor{store: store, logger: slog.Default()}
-	op := exec.NewDynamicFilterEmitOp("f1", "k", "int64", 256)
-	if err := op.Init(context.Background()); err != nil {
-		t.Fatal(err)
+	const prefix = "queries/st-scan-1-qid/dynfilter/scan-1/"
+	keys := map[string]bool{}
+	for _, ex := range []string{"e1", "e2"} {
+		op := exec.NewDynamicFilterEmitOp("f1", "k", "int64", 256)
+		if err := op.Init(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := op.Execute(ctx, intBatch(t, "k", []int64{10, 20})); err != nil {
+			t.Fatal(err)
+		}
+		task := distributed.Task{ID: "abc123", ExecutionID: ex, QueryID: "st-scan-1-qid", StageID: "scan-1", ResultBucket: "b"}
+		var result distributed.ResultNotification
+		if err := e.finalizeDynamicFilterEmits(ctx, task, []*exec.DynamicFilterEmitOp{op}, &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.DynamicFilterPartials) != 1 {
+			t.Fatalf("want 1 partial ref, got %d", len(result.DynamicFilterPartials))
+		}
+		key := result.DynamicFilterPartials[0].Key
+		if want := prefix + "x=" + ex + "/abc123-f1.wdf"; key != want {
+			t.Fatalf("partial key %q, want %q", key, want)
+		}
+		if _, _, err := store.Get(ctx, "b", key); err != nil {
+			t.Fatalf("partial not uploaded at its ref key: %v", err)
+		}
+		keys[key] = true
 	}
-	if _, err := op.Execute(context.Background(), intBatch(t, "k", []int64{10, 20})); err != nil {
-		t.Fatal(err)
+	if len(keys) != 2 {
+		t.Fatalf("two executions share a partial name: %v", keys)
 	}
-	task := distributed.Task{
-		ID: "abc123", QueryID: "st-scan-1-qid", StageID: "scan-1", ResultBucket: "b",
-	}
-	specs := []distributed.DynamicFilterEmit{
-		{FilterID: "f1", KeyColumn: "k", KeyType: "int64", BloomBits: 256,
-			StagePartials: 3, PartialPrefix: "queries/st-scan-1-qid/dynfilter/scan-1/"},
-	}
-	var result distributed.ResultNotification
-	if err := e.finalizeDynamicFilterEmits(context.Background(), task,
-		[]*exec.DynamicFilterEmitOp{op}, specs, &result); err != nil {
-		t.Fatal(err)
-	}
-	if len(result.DynamicFilterPartials) != 1 {
-		t.Fatalf("want 1 partial ref, got %d", len(result.DynamicFilterPartials))
-	}
-	key := result.DynamicFilterPartials[0].Key
-	want := "queries/st-scan-1-qid/dynfilter/scan-1/abc123-f1.of3.wdf"
-	if key != want {
-		t.Fatalf("partial key layout drifted:\n got %q\nwant %q", key, want)
-	}
-	if n, ok := parsePartialCount(key, "f1"); !ok || n != 3 {
-		t.Fatalf("emit key must round-trip through parsePartialCount: n=%d ok=%v", n, ok)
-	}
-	if _, _, err := store.Get(context.Background(), "b", key); err != nil {
-		t.Fatalf("partial not uploaded at its ref key: %v", err)
-	}
-}
-
-// Un-stamped specs (StagePartials zero — legacy coordinator) keep the
-// original key shape so the coordinator merge path is byte-compatible.
-func TestFinalizeDynamicFilterEmitsLegacyKeyWithoutStamp(t *testing.T) {
-	store := objstore.NewMemStore()
-	if err := store.MakeBucket(context.Background(), "b"); err != nil {
-		t.Fatal(err)
-	}
-	e := &Executor{store: store, logger: slog.Default()}
-	op := exec.NewDynamicFilterEmitOp("f1", "k", "int64", 256)
-	if err := op.Init(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := op.Execute(context.Background(), intBatch(t, "k", []int64{10})); err != nil {
-		t.Fatal(err)
-	}
-	task := distributed.Task{ID: "abc123", QueryID: "q", StageID: "s", ResultBucket: "b"}
-	specs := []distributed.DynamicFilterEmit{{FilterID: "f1", KeyColumn: "k", KeyType: "int64", BloomBits: 256}}
-	var result distributed.ResultNotification
-	if err := e.finalizeDynamicFilterEmits(context.Background(), task,
-		[]*exec.DynamicFilterEmitOp{op}, specs, &result); err != nil {
-		t.Fatal(err)
-	}
-	if len(result.DynamicFilterPartials) != 1 ||
-		result.DynamicFilterPartials[0].Key != "queries/q/dynfilter/s/abc123-f1.wdf" {
-		t.Fatalf("legacy key shape changed: %+v", result.DynamicFilterPartials)
+	acc := &partialUnion{filterID: "f1", seen: map[string]bool{}}
+	spec := distributed.DynamicFilterSpec{FilterID: "f1", BloomBucket: "b", PartialPrefix: prefix}
+	if e.tryUnionPartials(ctx, spec, acc) || acc.merged != 0 {
+		t.Fatalf("a listing consumer counted %d execution-owned partials", acc.merged)
 	}
 }
 
@@ -444,7 +453,7 @@ func TestPollDeferredBloomIncrementalEmptyPartialCounts(t *testing.T) {
 	if err := store.MakeBucket(context.Background(), "b"); err != nil {
 		t.Fatal(err)
 	}
-	e := &Executor{store: store, logger: slog.Default()}
+	e := &Executor{store: store, logger: slog.Default(), dfDiscoverPartials: true}
 	spec := distributed.DynamicFilterSpec{
 		FilterID: "f1", BloomBucket: "b",
 		BloomKey:      "queries/q/dynfilter-merged/scan-1/f1.wdf",
@@ -623,7 +632,7 @@ func TestPollDeferredBloomPartialsRangeUnion(t *testing.T) {
 	if err := store.MakeBucket(context.Background(), "b"); err != nil {
 		t.Fatal(err)
 	}
-	e := &Executor{store: store, logger: slog.Default()}
+	e := &Executor{store: store, logger: slog.Default(), dfDiscoverPartials: true}
 	spec := distributed.DynamicFilterSpec{
 		FilterID: "f1", BloomBucket: "b",
 		BloomKey:      "queries/q/dynfilter-merged/scan-1/f1.wdf",
@@ -653,7 +662,7 @@ func TestPollDeferredBloomPartialsRangeBroken(t *testing.T) {
 	if err := store.MakeBucket(context.Background(), "b"); err != nil {
 		t.Fatal(err)
 	}
-	e := &Executor{store: store, logger: slog.Default()}
+	e := &Executor{store: store, logger: slog.Default(), dfDiscoverPartials: true}
 	spec := distributed.DynamicFilterSpec{
 		FilterID: "f1", BloomBucket: "b",
 		BloomKey:      "queries/q/dynfilter-merged/scan-1/f1.wdf",

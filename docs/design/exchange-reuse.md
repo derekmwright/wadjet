@@ -153,8 +153,8 @@ Correctness constraints (all verified against current machinery):
 - consumers with dynamic-filter pushdowns are EXCLUDED from sharing in
   v1 (a shared scan must not apply one consumer's blooms to another's
   rows);
-- task retries overwrite identically-named partition files — sharing
-  changes nothing (consumers already tolerate re-published outputs);
+- task retries write under names their execution owns (#1716) — sharing
+  changes nothing (every consumer gets the accepted execution's names);
 - skew-split reads per-partition byte vectors per consumer join —
   unaffected (read-only over shared files);
 - eager feeds are keyed per producer stage — a shared stage feeding two

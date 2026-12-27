@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"sync"
 
 	"github.com/derekmwright/wadjet/internal/coordinator/dagplan"
@@ -19,12 +18,18 @@ import (
 // dfIncrementalPartials gates incremental partial-bloom publication
 // (docs/design/attach-on-arrival-dynamic-filters.md §Incremental partial
 // publication): attach-on-arrival consumers discover the emitter's per-task
-// partials directly from S3 and OR them as they land, activating at full
-// coverage — instead of waiting for emitter stage completion + coordinator
-// merge + merged-key staging. Kill switch WADJET_DF_INCREMENTAL_PARTIALS=0
-// (deferred specs then carry no PartialPrefix and consumers poll the merged
-// key only, the pre-2026-08-07 behavior). Var, not const, so tests toggle it.
-var dfIncrementalPartials = os.Getenv("WADJET_DF_INCREMENTAL_PARTIALS") != "0"
+// partials directly from S3 instead of waiting for the merged key.
+//
+// OFF, with no environment override, since #1716. Discovery counts objects,
+// not accepted executions, so a task that ran twice can complete the count
+// while another task's keys are missing, and the filter then drops live rows.
+// WADJET_DF_INCREMENTAL_PARTIALS is no longer read: an override would be a
+// switch that turns wrong answers back on. Workers also name partials so that
+// no listing can match them. Dynamic filtering itself is unaffected; consumers
+// poll the merged key, which the coordinator builds from accepted results
+// only. Restoring discovery needs filters owned by an accepted execution.
+// Var, not const, so tests can cover the retained wire shape.
+var dfIncrementalPartials = false
 
 // dynamicFilterInlineThresholdBytes — partials with serialized blooms below
 // this size are carried inline in OpSpec.DynamicFilters. Larger ones are
@@ -167,9 +172,10 @@ func mergeBuildStatsFromPartials(
 // COMPLETENESS: a FilterID whose distinct partial count is below
 // expectedTasks is dropped entirely. A bloom missing any task's keys
 // falsely rejects rows at the consume side — "degrade to fewer partials"
-// is only safe for zero partials (no filter), never for some. Partial
-// refs are deduped by object key so task retries (same task ID → same
-// key, idempotent overwrite) don't double-count. Oversized filters are
+// is only safe for zero partials (no filter), never for some. refs must
+// come from accepted results only (taskRetrier.DynamicFilterPartials): each
+// execution names its own partials, so refs from two executions of one task
+// would count twice. Oversized filters are
 // staged to S3, mirroring dispatchScanFilterStage's inline-vs-stage
 // decision.
 func (c *Coordinator) mergeCompleteBuildStats(
@@ -182,9 +188,8 @@ func (c *Coordinator) mergeCompleteBuildStats(
 	if len(refs) == 0 {
 		return nil
 	}
-	// Dedupe refs by object key FIRST: task retries re-append the same
-	// (idempotently overwritten) key, and a duplicate would both
-	// double-count completeness and double-merge RowCount.
+	// Dedupe refs by object key FIRST: a duplicate would both double-count
+	// completeness and double-merge RowCount.
 	seen := make(map[string]bool, len(refs))
 	deduped := refs[:0:0]
 	for _, r := range refs {
@@ -321,12 +326,9 @@ func mergedDynamicFilterKey(queryID, stageID, filterID string) string {
 }
 
 // dynamicFilterPartialPrefix is the S3 prefix under which an emitter stage's
-// per-task partial artifacts land — the single source of truth for the
-// layout. The coordinator stamps it into BOTH sides: the emit specs
-// (DynamicFilterEmit.PartialPrefix — workers upload verbatim, no
-// reconstruction) and the deferred consume specs
-// (DynamicFilterSpec.PartialPrefix — consumers list it), so the two agree by
-// construction. The value intentionally equals the historical worker-side
+// per-task partial artifacts land. It is still stamped on emit specs, but
+// nothing reads it while discovery is off (dfIncrementalPartials). The value
+// equals the historical worker-side
 // construction (queries/<stage-scoped task QueryID>/dynfilter/<stageID>/,
 // where dispatchScanFilterStage rebases task QueryIDs to
 // "st-<stageID>-<queryID>") so legacy workers that fall back to

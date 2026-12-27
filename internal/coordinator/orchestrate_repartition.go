@@ -311,9 +311,8 @@ func (c *Coordinator) runShuffleSide(
 	}
 
 	// Shuffle tasks are never gather-fused (their outputs are partition
-	// files), so retry is always safe here: deterministic inputs, and a
-	// retry overwrites the failed attempt's identically-named, identically-
-	// contented partition files.
+	// files), so retry is always safe here: each execution writes under names
+	// it owns, and only the accepted one's names reach a consumer (#1716).
 	retrier := newTaskRetrier(tasks, true, func(t distributed.Task) {
 		if ctx.Err() != nil {
 			return

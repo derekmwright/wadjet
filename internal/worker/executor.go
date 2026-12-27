@@ -94,6 +94,14 @@ type Executor struct {
 	// merge artifacts, keyed by bucket/key (dynamic_filter_attach.go).
 	dfAttachMu    sync.Mutex
 	dfAttachPolls map[string]*pendingBloom
+	// dfDiscoverPartials lets a consumer activate a filter by listing the
+	// emitter's partials. Nothing sets it outside tests, since #1716: the
+	// listing counts objects, not accepted executions, so a rejected
+	// execution's partial can complete the count and the filter then drops
+	// live rows. The gate is here as well as in the coordinator so that a spec
+	// from an older coordinator, which still names a PartialPrefix, is not
+	// obeyed; that coordinator publishes the merged key too.
+	dfDiscoverPartials bool
 
 	// Streaming-exchange state: fetch tokens + peer-location hints from task
 	// specs, and the outbound PeerClient (nil client = peer reads disabled).
@@ -763,6 +771,17 @@ func (e *Executor) Execute(ctx context.Context, task distributed.Task, workerID 
 	// restart, a Nak, a duplicate publish, or an overlapping copy on this
 	// same worker. Drawn here, once, and never per sink or per batch.
 	task.ExecutionID = newExecutionID()
+	// Every object this execution publishes is named under it (#1716,
+	// containment). A task can run more than once; when two runs shared one
+	// name, a consumer could read some partitions from one and some from the
+	// other and the statement still succeeded. S3, NATS KV, the local stage
+	// cache, peer fetches and the broadcast-build key all derive from this one
+	// prefix, so separating it separates every tier. Consumers read the names
+	// in the result the coordinator accepted and never build one themselves.
+	// Holds only when every worker runs this code (ADR-0010, wholesale deploy).
+	if task.ResultPrefix != "" {
+		task.ResultPrefix = executionPrefix(task.ResultPrefix, task.ExecutionID)
+	}
 	// Foreground-activity signal for the background-upload QoS gate
 	// (upload_manager.go): while any task executes, drains yield — but
 	// only inside the protection window a NEW root query's first task
