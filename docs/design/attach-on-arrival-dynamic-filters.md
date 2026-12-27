@@ -232,7 +232,11 @@ not accepted executions. The "byte-deterministic retry" premise below does not
 hold for every task, and now that each execution owns its names, two runs of
 one task would complete the `.of<N>` count while another task's keys are
 missing. Workers therefore no longer write the count. Consumers poll the merged
-key only (the pre-2026-08-07 behavior), so filters can arrive later. Restoring
+key only (the pre-2026-08-07 behavior), so filters can arrive later. At SF1
+on two processes this cost Q07 nothing measurable (median 882 ms with
+discovery, 905 ms without; identical table bytes read), but discovery had
+supplied only 2 of 135 filters there. The SF100 result below, where Q07 lost
+about 90% of its row cut without it, has not been re-measured. Restoring
 this needs filters owned by an accepted execution. The rest of this section
 describes the design as it was.
 
