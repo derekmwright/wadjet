@@ -214,6 +214,7 @@ type aiCtl struct {
 	bothOut, c1Done, otherDone, stop, firstDone chan struct{}
 	once                                        [5]sync.Once
 	eager                                       bool
+	redeliver                                   bool
 	buildHeld                                   string
 }
 
@@ -270,7 +271,13 @@ func (c *aiCtl) onDelivery(task *distributed.Task, _ uint64, _ string, inProgres
 			// The worker goes silent: the coordinator's own stuck-task sweep
 			// re-dispatches P. (The liveness entry is backdated rather than
 			// waiting out the two-minute threshold.)
-			c.coord.workers.Liveness.Update([]string{task.ID}, time.Now().Add(-2*stuckTaskThreshold))
+			if c.redeliver {
+				// No retry at all: the delivery is held unacked, without
+				// InProgress, until JetStream redelivers it at AckWait.
+				inProgress = func() {}
+			} else {
+				c.coord.workers.Liveness.Update([]string{task.ID}, time.Now().Add(-2*stuckTaskThreshold))
+			}
 			if c.acceptOne {
 				c.hold(c.bothOut, inProgress) // attempt 2 is out before 1 finishes
 			} else {
@@ -379,9 +386,11 @@ func aiVerdict(res *oracle.Result, ordered bool) error {
 type aiRun struct {
 	key       string
 	eager     bool
+	redeliver bool
 	acceptOne bool
 	interfere bool
 	ordered   bool
+	// redeliver: the second execution is a JetStream redelivery, not a retry.
 	// workers: 1 makes the answer reproducible. With more, a consumer placed
 	// on a worker that ran an execution reads that worker's own cached copy,
 	// so placement decides which version it sees.
@@ -414,7 +423,10 @@ func aiExecute(t *testing.T, r aiRun) (*oracle.Result, *aiCtl, []distributed.Pro
 	}
 	defer sub.Unsubscribe()
 	c := newAICtl(t, coord, r.acceptOne)
-	c.eager = r.eager
+	c.eager, c.redeliver = r.eager, r.redeliver
+	if r.redeliver {
+		rdShortenAckWait(t, ctx, cl.js, 3*time.Second)
+	}
 	var joins atomic.Int64
 	if !r.interfere {
 		worker.SetTaskDeliveryHookForTest(func(task *distributed.Task, _ uint64, _ string, _ func()) {
@@ -455,7 +467,11 @@ func aiExecute(t *testing.T, r aiRun) (*oracle.Result, *aiCtl, []distributed.Pro
 	if r.interfere {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.finished < 2 || c.held == 0 || len(c.attempts) < 2 || c.attempts[0] != 1 || c.attempts[1] != 2 {
+		second := 2
+		if r.redeliver {
+			second = 1 // a redelivery repeats the attempt number
+		}
+		if c.finished < 2 || c.held == 0 || len(c.attempts) < 2 || c.attempts[0] != 1 || c.attempts[1] != second {
 			t.Fatalf("construction did not run: P finished %d times, attempts %v, %d consumers held", c.finished, c.attempts, c.held)
 		}
 	}
@@ -468,8 +484,9 @@ func aiExecute(t *testing.T, r aiRun) (*oracle.Result, *aiCtl, []distributed.Pro
 }
 
 // TestAttemptConsistencyE2E_KnownDefect: SQL in, rows out. One stalled
-// producer, the coordinator's own stuck-task re-dispatch, a routing key that is
-// not repeatable. The ordering is forced by hooks and the ai_exec_key cases
+// producer, a routing key that is not repeatable, and a second execution started
+// by the coordinator's own stuck-task re-dispatch or, with no retry involved, by
+// a JetStream redelivery. The ordering is forced by hooks and the ai_exec_key cases
 // (one worker) lose and repeat the same ids on every run. The random() case shows a builtin
 // reaches it: its values vary, its order does not, and it could only pass if
 // 2,000 redrawn rows all kept their consumer.
@@ -483,6 +500,7 @@ func TestAttemptConsistencyE2E_KnownDefect(t *testing.T) {
 	}{
 		{"attempt2_accepted_attempt1_overwrites", aiRun{key: aiExecKey, interfere: true, workers: 1}},
 		{"attempt1_accepted_attempt2_overwrites_ordered", aiRun{key: aiExecKey, interfere: true, acceptOne: true, ordered: true, workers: 1}},
+		{"jetstream_redelivery", aiRun{key: aiExecKey, interfere: true, redeliver: true, workers: 1}},
 		{"builtin_random", aiRun{key: aiRandomKey, interfere: true, workers: 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -531,6 +549,7 @@ func TestAttemptConsistencyE2E_Controls(t *testing.T) {
 	}{
 		{"repeatable_key_same_interleaving", aiRun{key: aiDetKey, interfere: true, ordered: true, workers: 1}},
 		{"repeatable_routing_same_interleaving_eager", aiRun{key: aiRandomKey, interfere: true, eager: true, workers: 3}},
+		{"repeatable_key_jetstream_redelivery", aiRun{key: aiDetKey, interfere: true, redeliver: true, workers: 1}},
 		{"non_repeatable_key_single_execution", aiRun{key: aiExecKey, ordered: true, workers: 1}},
 		{"random_key_single_execution", aiRun{key: aiRandomKey, workers: 3}},
 		{"random_key_single_execution_eager", aiRun{key: aiRandomKey, eager: true, workers: 3}},
