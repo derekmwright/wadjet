@@ -15,10 +15,9 @@ import (
 )
 
 // maxTaskAttempts caps total executions of one task (first attempt +
-// retries). Stage inputs are durable, deterministic S3 files and task
-// outputs are overwrite-safe (same TaskID → same S3 key; collection uses
-// the successful attempt's ResultNotification), so re-running a failed
-// task is semantically safe. Mirrors Trino FTE's bounded task retry.
+// retries). Each execution writes under names it owns (#1716) and collection
+// uses the first accepted success's ResultNotification, so a consumer never
+// reads a mixture of two executions of one task. Mirrors Trino FTE's bounded task retry.
 const maxTaskAttempts = 3
 
 // taskRetrier tracks per-task terminal state for one stage dispatch and

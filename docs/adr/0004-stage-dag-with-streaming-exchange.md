@@ -15,8 +15,13 @@ Three-layer design:
 
 1. **Structure**: every distributed query runs as a stage DAG whose
    outputs are addressed as durable S3 objects (`queries/<id>/...`) —
-   the FTE-shaped skeleton. Task retries are idempotent overwrites of
-   the same keys.
+   the FTE-shaped skeleton. Each execution of a task writes under keys
+   it owns (`<stage>/x=<execution>/...`), and consumers read the keys in
+   the one result the coordinator accepted. (**Amended 2026-12-27**, #1716:
+   this said retries were idempotent overwrites of the same keys. They are
+   not when a task's output can differ between runs, and a consumer could
+   then read a mixture of two runs. This is containment; the permanent
+   execution contract is still open on that issue.)
 2. **Overlay**: with `--streaming-exchange` (default on), consumers
    actually read stage outputs from the producing worker's local disk —
    same-worker mmap, then NATS KV for small payloads, then peer gRPC —

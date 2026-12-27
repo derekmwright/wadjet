@@ -38,8 +38,11 @@ consumer can sniff and decode, including mid-stream.
   - On-disk stays raw WSHF: disk is NVMe-cheap, local reads dominate on
     1:1 chains (ADR-0008), and write-path compression would sit on the
     shuffle finalize critical path.
-- Retries overwrite identical keys (same task ID → same key), which is
-  what makes every cache/tier safe without validation metadata.
+- Every execution of a task writes under keys it owns, so a key's bytes
+  never change once written, which is what makes every cache/tier safe
+  without validation metadata. (**Amended 2026-12-27**, #1716: this relied
+  on retries overwriting identical keys with identical bytes, which does
+  not hold when a task's output can differ between runs.)
 - **`internal/wshf` owns the read side — all of it.** The three magics,
   the envelope `Codec`/`CodecForMagic`, and the one bounds-checked decoder
   (`Cursor`, `ReadColumn`, `ChunkReader`, `DecodeBatches`, `Decompress`)

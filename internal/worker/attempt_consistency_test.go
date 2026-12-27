@@ -2,34 +2,34 @@
 
 package worker
 
-// KNOWN DEFECT #1716: stage outputs are keyed by task, not by execution.
+// #1716, containment: every execution of a task owns the names it writes.
 //
 // One producer task runs twice. Both executions are individually valid: each
 // sends every input row to exactly one partition. They differ in WHICH
 // partition, as they may whenever the routing key is not repeatable (random(),
-// an unordered ROW_NUMBER(), a parallel float sum, an external call). A
-// consumer set can then read fragments of both.
+// an unordered ROW_NUMBER(), a parallel float sum, an external call). While
+// both wrote one set of names, a consumer set could read fragments of both.
 //
-// How the pins work. acVerdict is the CORRECT oracle and knows nothing about
-// the defect: the exact multiset of stable input row ids, every value and the
-// accepted notification's metadata, all from ONE execution. acKnownDefect
-// requires that oracle to FAIL while the issue is open, and fails the test as
-// soon as it passes, so the fix has to delete the pin. No wrong answer is
-// recorded anywhere. A broken construction is a Fatal, never a pinned failure.
+// acVerdict is the oracle: the exact multiset of stable input row ids, every
+// value and the accepted notification's metadata, all from ONE execution. A
+// broken construction is a Fatal. What stays open on the issue (the attempt
+// label, peer-location bookkeeping, publication) is pinned in
+// internal/coordinator/attempt_identity_test.go.
 //
 // Producers run through Executor.Execute and consumers through the tiered
-// reader, so the pins turn whichever layer the fix lands in. Every step is an
-// ordered call in one goroutine: nothing here depends on timing. The two
-// executions differ through their input file, which stands in for the
-// non-repeatable expression and keeps the bytes reproducible.
+// reader. Every step is an ordered call in one goroutine unless a test says
+// otherwise. The two executions differ through their input file, which stands
+// in for the non-repeatable expression and keeps the bytes reproducible.
 
 import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -47,18 +47,7 @@ const (
 	acRows   = 64
 	acParts  = 4
 	acToken  = "tok-attempt"
-	acIssue  = "#1716"
 )
-
-// acKnownDefect is the pin: err is the correct oracle's verdict.
-func acKnownDefect(t *testing.T, err error) {
-	t.Helper()
-	if err == nil {
-		t.Errorf("%s no longer reproduces here: the correct oracle passes. Delete this pin and assert the verdict directly", acIssue)
-		return
-	}
-	t.Logf("known defect %s: %v", acIssue, err)
-}
 
 // acKV is an in-memory result KV: the two calls the stage-output tiers make.
 type acKV struct {
@@ -422,19 +411,21 @@ func acCases() []acCase {
 	}
 }
 
-// TestAttemptConsistency_KnownDefect: producer executions that route rows
+// TestAttemptConsistency_LateExecution: producer executions that route rows
 // differently, the late one landing between two consumers.
-func TestAttemptConsistency_KnownDefect(t *testing.T) {
+func TestAttemptConsistency_LateExecution(t *testing.T) {
 	for _, c := range acCases() {
 		t.Run(c.name, func(t *testing.T) {
-			acKnownDefect(t, acVerdict(c.run(t, acKeyA, acKeyB, true)))
+			if err := acVerdict(c.run(t, acKeyA, acKeyB, true)); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
 
 // TestAttemptConsistency_Controls: the same constructions with one variable
-// changed. All pass: what breaks the counterexamples is the conjunction of
-// differing routing AND a read split across executions.
+// changed. These passed before the fix too: the defect needed differing routing
+// AND a read split across executions.
 func TestAttemptConsistency_Controls(t *testing.T) {
 	for _, c := range acCases() {
 		t.Run(c.name+"/deterministic_producer_same_interleaving", func(t *testing.T) {
@@ -450,10 +441,10 @@ func TestAttemptConsistency_Controls(t *testing.T) {
 	}
 }
 
-// TestAttemptConsistency_MetadataKnownDefect: the accepted notification's
+// TestAttemptConsistency_Metadata: the accepted notification's
 // per-partition row counts, which drive skew decisions, against the bytes its
 // file names resolve to after a late execution.
-func TestAttemptConsistency_MetadataKnownDefect(t *testing.T) {
+func TestAttemptConsistency_Metadata(t *testing.T) {
 	// Uneven routing: B puts every row in one partition, A spreads them.
 	one := func(int64) int64 { return 7 }
 	for _, late := range []bool{false, true} {
@@ -473,19 +464,16 @@ func TestAttemptConsistency_MetadataKnownDefect(t *testing.T) {
 				err = fmt.Errorf("partition %d holds %d rows; the accepted execution reported %d", p, n, acc.partRows[p])
 			}
 		}
-		if !late && err != nil {
-			t.Errorf("control: %v", err)
-		}
-		if late {
-			acKnownDefect(t, err)
+		if err != nil {
+			t.Errorf("late=%v: %v", late, err)
 		}
 	}
 }
 
-// TestAttemptConsistency_ReplicatedKnownDefect: a broadcast input. Each
+// TestAttemptConsistency_Replicated: a broadcast input. Each
 // consumer reads the WHOLE output, so each alone is coherent and neither loses
-// a row, but the two probe tasks joined against different relations.
-func TestAttemptConsistency_ReplicatedKnownDefect(t *testing.T) {
+// a row, but both probe tasks must have joined against the same relation.
+func TestAttemptConsistency_Replicated(t *testing.T) {
 	for _, exA := range []struct {
 		name string
 		ex   acExecution
@@ -502,14 +490,9 @@ func TestAttemptConsistency_ReplicatedKnownDefect(t *testing.T) {
 					t.Fatalf("construction: consumer %d alone must be coherent: %v", i+1, err)
 				}
 			}
-			err := acSame(c1, c2)
-			if exA.name == "control_repeatable" {
-				if err != nil {
-					t.Error(err)
-				}
-				return
+			if err := acSame(c1, c2); err != nil {
+				t.Error(err)
 			}
-			acKnownDefect(t, err)
 		})
 	}
 }
@@ -536,10 +519,8 @@ func acSame(x, y []acRow) error {
 }
 
 // TestAttemptConsistency_FixedRoutingControl: only a per-row value differs and
-// routing is a function of the input. Partitions of two executions then lose
-// and repeat nothing, so the pins above are about ROUTING, not about any
-// difference at all. It does not make the mix acceptable: a second reader of
-// the first partition would see other values.
+// routing is a function of the input. This lost and repeated nothing before the
+// fix either: the defect was about ROUTING, not about any difference at all.
 func TestAttemptConsistency_FixedRoutingControl(t *testing.T) {
 	store := newTestStore(t, acBucket)
 	w := acWorker(t, store, nil, false)
@@ -559,8 +540,8 @@ func TestAttemptConsistency_FixedRoutingControl(t *testing.T) {
 }
 
 // TestAttemptConsistency_ReplacementNeedsInvalidation is a MODEL of the
-// proposed contract, not of today's coordinator, which accepts one result per
-// task and never re-announces. Execution-owned keys stop every overwrite. They
+// permanent contract, not of today's coordinator, which accepts one result per
+// task and never re-announces. Execution-owned names stop every overwrite. They
 // do not cover REPLACING the selection between two consumers: each reads one
 // execution and the composition is still invalid unless consumer 1 is re-run.
 func TestAttemptConsistency_ReplacementNeedsInvalidation(t *testing.T) {
@@ -600,5 +581,112 @@ func TestAttemptConsistency_ReplacementNeedsInvalidation(t *testing.T) {
 	}
 	if err := join(read(0, 0, m2), c2); err != nil {
 		t.Errorf("replacement with consumer 1 re-run: %v", err)
+	}
+}
+
+// acWriteOnce fails any second Put of a query-scratch key.
+type acWriteOnce struct {
+	objstore.Store
+	mu   sync.Mutex
+	puts map[string]int
+}
+
+func (s *acWriteOnce) Put(ctx context.Context, bucket, key string, r io.Reader, size int64, ct string) (string, error) {
+	if strings.HasPrefix(key, "queries/") {
+		s.mu.Lock()
+		s.puts[key]++
+		n := s.puts[key]
+		s.mu.Unlock()
+		if n > 1 {
+			return "", fmt.Errorf("two executions wrote %s", key)
+		}
+	}
+	return s.Store.Put(ctx, bucket, key, r, size, ct)
+}
+
+// TestAttemptConsistency_ExecutionsOwnTheirNames: whatever a task writes, a
+// second execution of it writes elsewhere. The execution is taken from the
+// names, so a producer that builds a key without its prefix fails here.
+func TestAttemptConsistency_ExecutionsOwnTheirNames(t *testing.T) {
+	stage := func(ops ...distributed.OpSpec) distributed.Task {
+		return distributed.Task{Type: distributed.TaskTypeStage, Operators: ops}
+	}
+	src := distributed.OpSpec{Type: distributed.OpShuffleSource, InputAlias: "in", InputFiles: []string{acInputKey("in")}, InputBucket: acBucket}
+	for _, tc := range []struct {
+		name string
+		task distributed.Task
+	}{
+		{"unpartitioned_sink", stage(src, distributed.OpSpec{Type: distributed.OpUnpartitionedSink})},
+		{"exchange_sender", stage(src, distributed.OpSpec{Type: distributed.OpExchangeSender, ShuffleKeys: []string{"key"}, NumPartitions: acParts})},
+		{"shuffle_task", distributed.Task{Type: distributed.TaskTypeShuffle, ShuffleKeys: []string{"key"}, NumPartitions: acParts,
+			Files: []string{acInputKey("in")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &acWriteOnce{Store: newTestStore(t, acBucket), puts: map[string]int{}}
+			acPutInput(t, store, "in", acKeyA)
+			w := acWorker(t, store, nil, false)
+			tc.task.ID, tc.task.QueryID, tc.task.StageID = "producer-0", "st-s-"+acQuery, "s"
+			tc.task.DataBucket, tc.task.ResultBucket, tc.task.ResultPrefix = acBucket, acBucket, "queries/"+acQuery+"/s/"
+			seen := map[string]bool{}
+			for i := 0; i < 2; i++ {
+				res := w.Execute(context.Background(), tc.task, "w")
+				if !res.Success || len(res.ResultFiles) == 0 {
+					t.Fatalf("execution %d: %v files, error %q", i+1, len(res.ResultFiles), res.Error)
+				}
+				owner := ""
+				for _, f := range res.ResultFiles {
+					rest, ok := strings.CutPrefix(f, tc.task.ResultPrefix+"x=")
+					ex, _, cut := strings.Cut(rest, "/")
+					if !ok || !cut || ex == "" || (owner != "" && ex != owner) {
+						t.Fatalf("%s is not under one execution's prefix (%q)", f, owner)
+					}
+					owner = ex
+				}
+				if seen[owner] {
+					t.Fatalf("two executions share the prefix %q", owner)
+				}
+				seen[owner] = true
+			}
+		})
+	}
+}
+
+// TestAttemptConsistency_OverlappingOnOneWorker runs both executions at once
+// on one worker, which also shares the task's scratch directory names. Timing
+// is free: every interleaving must leave each execution's own answer.
+func TestAttemptConsistency_OverlappingOnOneWorker(t *testing.T) {
+	for i := 0; i < 25; i++ {
+		w := acWorker(t, newTestStore(t, acBucket), nil, true)
+		acPutInput(t, w.store, "a", acKeyA)
+		acPutInput(t, w.store, "b", acKeyB)
+		var wg sync.WaitGroup
+		res := make([]distributed.ResultNotification, 2)
+		for n, in := range []string{"a", "b"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res[n] = w.Execute(context.Background(), distributed.Task{
+					ID: "producer-0", QueryID: "st-s-" + acQuery, StageID: "s", Type: distributed.TaskTypeStage,
+					DataBucket: acBucket, ResultBucket: acBucket, ResultPrefix: "queries/" + acQuery + "/s/",
+					Operators: []distributed.OpSpec{
+						{Type: distributed.OpShuffleSource, InputAlias: "in", InputFiles: []string{acInputKey(in)}, InputBucket: acBucket},
+						{Type: distributed.OpExchangeSender, ShuffleKeys: []string{"key"}, NumPartitions: acParts},
+					},
+				}, "w")
+			}()
+		}
+		wg.Wait()
+		for n, ex := range []acExecution{acKeyA, acKeyB} {
+			if !res[n].Success {
+				t.Fatalf("round %d: execution %d failed: %s", i, n, res[n].Error)
+			}
+			rows := acRead(t, w, res[n].ResultFiles...)
+			if err := acVerdict(rows); err != nil {
+				t.Fatalf("round %d: execution %d: %v", i, n, err)
+			}
+			if rows[0].key != ex(rows[0].id) {
+				t.Fatalf("round %d: execution %d's names hold the other execution's rows", i, n)
+			}
+		}
 	}
 }

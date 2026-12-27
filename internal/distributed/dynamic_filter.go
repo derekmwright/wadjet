@@ -35,7 +35,8 @@ type DynamicFilterEmit struct {
 	// that discovers partials directly (DynamicFilterSpec.PartialPrefix)
 	// learns the completeness target from any single partial — the
 	// consumer usually dispatches before the emitter stage exists, so it
-	// cannot be told the count in its own spec.
+	// cannot be told the count in its own spec. Workers ignore it since
+	// #1716: discovery counts objects, not accepted executions.
 	StagePartials int `json:"stage_partials,omitempty"`
 	// PartialPrefix is the exact S3 prefix the worker must upload this
 	// filter's partials under, stamped by the coordinator alongside
@@ -112,6 +113,6 @@ type DynamicFilterSpec struct {
 	// staging. Activation still requires FULL coverage (every one of the
 	// ".of<N>" partials merged): an incomplete union falsely rejects rows,
 	// so partial-coverage filtering is never applied. Empty = merged-key
-	// polling only (kill switch WADJET_DF_INCREMENTAL_PARTIALS=0).
+	// polling only, which is every query since #1716 disabled discovery.
 	PartialPrefix string `json:"partial_prefix,omitempty"`
 }

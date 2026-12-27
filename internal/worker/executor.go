@@ -763,6 +763,16 @@ func (e *Executor) Execute(ctx context.Context, task distributed.Task, workerID 
 	// restart, a Nak, a duplicate publish, or an overlapping copy on this
 	// same worker. Drawn here, once, and never per sink or per batch.
 	task.ExecutionID = newExecutionID()
+	// Every object this execution publishes is named under it (#1716,
+	// containment). A task can run more than once; when two runs shared one
+	// name, a consumer could read some partitions from one and some from the
+	// other and the statement still succeeded. S3, NATS KV, the local stage
+	// cache, peer fetches and the broadcast-build key all derive from this one
+	// prefix, so separating it separates every tier. Consumers read the names
+	// in the result the coordinator accepted and never build one themselves.
+	if task.ResultPrefix != "" {
+		task.ResultPrefix = executionPrefix(task.ResultPrefix, task.ExecutionID)
+	}
 	// Foreground-activity signal for the background-upload QoS gate
 	// (upload_manager.go): while any task executes, drains yield — but
 	// only inside the protection window a NEW root query's first task

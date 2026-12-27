@@ -2,12 +2,13 @@
 
 package coordinator
 
-// KNOWN DEFECT #1716: the coordinator cannot tell which execution of a task it
-// accepted, and stage outputs are keyed by task. The worker-side tiers are in
-// internal/worker/attempt_consistency_test.go, which explains the pins: the
-// oracles here are the CORRECT properties and record no wrong answer;
-// aiKnownDefect requires them to fail while the issue is open and fails the
-// test once they pass, so the fix has to delete the pin.
+// #1716. Contained: executions of a task own the names they write, so no
+// statement mixes two of them (the E2E tests here; the worker-side tiers are in
+// internal/worker/attempt_consistency_test.go). STILL OPEN: the coordinator
+// cannot tell which execution it accepted, and notification bookkeeping runs
+// before acceptance. Those are pinned: aiKnownDefect requires the CORRECT
+// property to fail while the issue is open and fails the test once it passes,
+// so the permanent fix has to delete the pin.
 
 import (
 	"context"
@@ -130,8 +131,9 @@ func TestAttemptIdentity_EagerManifest_KnownDefect(t *testing.T) {
 }
 
 // TestAttemptIdentity_PeerLocation_KnownDefect: notification bookkeeping
-// runs before acceptance, so a REJECTED duplicate still becomes the file's
-// recorded location. The order is the subscribers': noteTaskResult, Observe.
+// runs before acceptance, so a REJECTED duplicate that names the same file still
+// becomes its recorded location. Workers no longer send such a pair; the
+// bookkeeping order is what is pinned. The order is the subscribers': noteTaskResult, Observe.
 func TestAttemptIdentity_PeerLocation_KnownDefect(t *testing.T) {
 	c := newEagerTestCoordinator(true)
 	tr := newTaskRetrier(retryTestTasks(2), true, func(distributed.Task) {}, slog.Default(), "s", nil)
@@ -194,7 +196,7 @@ const (
 
 // aiCtl orders two executions of one producer task P around two groups of
 // consumers. first=1: attempt 1 is accepted late and attempt 2 overwrites it;
-// first=2: attempt 2 is accepted and presumed-dead attempt 1 overwrites it.
+// first=2: attempt 2 is accepted and presumed-dead attempt 1 finishes late.
 //
 //	accepted execution done → consumer C1 done → other execution done → rest
 type aiCtl struct {
@@ -483,14 +485,13 @@ func aiExecute(t *testing.T, r aiRun) (*oracle.Result, *aiCtl, []distributed.Pro
 	return res, c, append([]distributed.ProducerTaskManifest(nil), manifests...)
 }
 
-// TestAttemptConsistencyE2E_KnownDefect: SQL in, rows out. One stalled
+// TestAttemptConsistencyE2E: SQL in, rows out. One stalled
 // producer, a routing key that is not repeatable, and a second execution started
 // by the coordinator's own stuck-task re-dispatch or, with no retry involved, by
 // a JetStream redelivery. The ordering is forced by hooks and the ai_exec_key cases
-// (one worker) lose and repeat the same ids on every run. The random() case shows a builtin
-// reaches it: its values vary, its order does not, and it could only pass if
-// 2,000 redrawn rows all kept their consumer.
-func TestAttemptConsistencyE2E_KnownDefect(t *testing.T) {
+// (one worker) lost and repeated the same 84 ids on every run before outputs were
+// named by execution. The random() case shows a builtin reached it too.
+func TestAttemptConsistencyE2E(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: stands clusters up and waits for the stuck-task sweep")
 	}
@@ -505,7 +506,9 @@ func TestAttemptConsistencyE2E_KnownDefect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res, _, _ := aiExecute(t, tc.aiRun)
-			aiKnownDefect(t, aiVerdict(res, tc.ordered))
+			if err := aiVerdict(res, tc.ordered); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }

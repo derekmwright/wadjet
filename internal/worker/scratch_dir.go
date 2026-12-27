@@ -63,7 +63,9 @@ func (e *Executor) scratchRoot() string {
 
 // taskScratchDir is the directory one task's `kind` scratch (stage-sink
 // partition files, shuffle partition files) belongs in: per process-instance,
-// per query, per task. The caller creates and removes it.
+// per query, per task, per execution. The caller creates and removes it, and
+// two overlapping executions of one task on one worker would otherwise
+// truncate and remove each other's files (#1716).
 //
 // The query segment is what keeps one query's scratch together on disk, which
 // is what a human reading a full spill volume needs; the task segment is what
@@ -80,13 +82,22 @@ func (e *Executor) taskScratchDir(task distributed.Task, kind string) string {
 		// one under a `<query>` directory nothing removes would leak forever.
 		// A collision is recoverable; an unreclaimable multi-GB orphan on a
 		// spill volume is the failure ADR-0009 exists for.
-		return filepath.Join(root, kind+"-"+scratchPathSegment(task.ID))
+		return filepath.Join(root, kind+"-"+scratchPathSegment(taskScratchID(task)))
 	}
 	query := task.QueryID
 	if query == "" {
 		query = "no-query"
 	}
-	return filepath.Join(root, scratchPathSegment(query), kind+"-"+scratchPathSegment(task.ID))
+	return filepath.Join(root, scratchPathSegment(query), kind+"-"+scratchPathSegment(taskScratchID(task)))
+}
+
+// taskScratchID names one execution of a task. A task that did not come through
+// Execute (a hand-built fragment in a test) has no execution ID.
+func taskScratchID(task distributed.Task) string {
+	if task.ExecutionID == "" {
+		return task.ID
+	}
+	return task.ID + "-" + task.ExecutionID
 }
 
 // scratchPathSegment makes an id safe as one path segment. Query and task ids

@@ -146,27 +146,9 @@ func TestDynamicFilterSpecsDeferred(t *testing.T) {
 		s.TargetColumn != "l_suppkey" {
 		t.Fatalf("deferred spec malformed: %+v", s)
 	}
-	if s.PartialPrefix != dynamicFilterPartialPrefix("q", "src-a") {
-		t.Fatalf("deferred spec must carry the partial prefix for incremental publication: %+v", s)
-	}
-}
-
-// Kill switch WADJET_DF_INCREMENTAL_PARTIALS=0: deferred specs carry no
-// PartialPrefix, so consumers poll the merged key only (pre-2026-08-07
-// attach behavior).
-func TestDynamicFilterSpecsDeferredIncrementalKillSwitch(t *testing.T) {
-	old := dfIncrementalPartials
-	dfIncrementalPartials = false
-	defer func() { dfIncrementalPartials = old }()
-	consumes := []dagplan.DynamicFilterConsume{
-		{FilterID: "fa", SourceStageID: "src-a", TargetColumn: "l_suppkey", KeyType: "int64", AttachOnArrival: true},
-	}
-	specs := dynamicFilterSpecsFromBuildStats(consumes, map[string]StageOutput{}, "q", "bkt")
-	if len(specs) != 1 || !specs[0].Deferred {
-		t.Fatalf("want 1 deferred spec, got %+v", specs)
-	}
-	if specs[0].PartialPrefix != "" {
-		t.Fatalf("kill switch must suppress PartialPrefix: %+v", specs[0])
+	// Discovery is off (#1716): it counts objects, not accepted executions.
+	if s.PartialPrefix != "" {
+		t.Fatalf("a deferred spec must not name a prefix to discover partials under: %+v", s)
 	}
 }
 
